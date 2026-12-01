@@ -1,0 +1,872 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Reactive Prompt Cells — Declarative &lt;ai-prompt&gt; Workbench</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Newsreader:opsz,wght@6..72,400;6..72,500;6..72,600&display=swap">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <nav class="breadcrumbs" aria-label="Breadcrumb">
+        <a href="https://aifoc.us/projects/">aifoc.us / projects</a>
+        <span aria-hidden="true">/</span>
+        <a href="https://aifoc.us/elements/">elements</a>
+        <span aria-hidden="true">/</span>
+        <span aria-current="page">reactive-prompt-cells</span>
+      </nav>
+      <div class="topbar-links">
+        <a href="https://github.com/PaulKinlan/reactive-prompt-cells" rel="noopener noreferrer">GitHub: reactive-prompt-cells</a>
+        <a href="https://github.com/PaulKinlan/reactive-prompt" rel="noopener noreferrer">Motivating repo: @paulkinlan/reactive-prompt</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="page-shell">
+    <section class="hero">
+      <p class="eyebrow">Interactive Edge &amp; Web Platform Lab</p>
+      <h1>Reactive Prompt Cells</h1>
+      <p class="hero-lead">
+        A spreadsheet-inspired declarative <code>&lt;ai-prompt&gt;</code> Custom Element workbench that replaces opaque
+        imperative <code>effect()</code> closures with inspectable DOM dependency attributes, explicit cost and recalculation
+        policies, content-addressed prompt caching, human edit pinning with conflict isolation, and keyed Collection IVM.
+      </p>
+    </section>
+
+    <section class="why-callout" aria-label="Why this lab exists and what it is useful for">
+      <article class="why-callout-item">
+        <h2>Why this exists</h2>
+        <p>
+          Imperative <code>effect()</code> wiring hides dependency graphs inside closures, fires unbounded model calls on
+          every keystroke, and silently overwrites human edits whenever upstream inputs change.
+        </p>
+      </article>
+      <article class="why-callout-item">
+        <h2>What it is good for</h2>
+        <p>
+          Multi-cell prompt notebooks, operator dashboards, and dynamic item tables where every token spend must be
+          gated, repeated prompts must hit local cache, and single-row updates must not re-run sibling rows.
+        </p>
+      </article>
+      <article class="why-callout-item">
+        <h2>What to try first</h2>
+        <p>
+          Click <strong>Mutate Upstream</strong> in Tab 1 to observe a hash cache hit skipping network execution, click
+          <strong>Pin Cell &amp; Trigger Conflict</strong>, or edit one row in Tab 2's Feature Matrix to watch keyed IVM.
+        </p>
+      </article>
+    </section>
+
+    <section class="concept-grid" aria-label="Core architectural model">
+      <article class="concept-card">
+        <h2>1. The Problem</h2>
+        <p>
+          In <code>@paulkinlan/reactive-prompt</code>, dependencies live inside opaque JavaScript <code>effect()</code>
+          callbacks. Developers cannot inspect edges in the DOM, keystrokes trigger redundant inference calls, human edits
+          get clobbered by upstream cascades, and array edits recompute entire tables.
+        </p>
+      </article>
+      <article class="concept-card">
+        <h2>2. The Goal</h2>
+        <p>
+          Expose cell topology in HTML attributes (<code>watch</code>, <code>mode</code>, <code>policy</code>), check
+          <code>hash(resolvedPrompt, config)</code> before calling any model, require explicit action on conflicts, and
+          recompute only modified rows in keyed collections.
+        </p>
+      </article>
+      <article class="concept-card">
+        <h2>3. How It Works</h2>
+        <p>
+          Each <code>&lt;ai-prompt&gt;</code> element binds DOM listeners via an <code>AbortController</code>, computes
+          FNV-1a hashes on resolved templates, respects <code>auto | debounce | manual | frozen</code> gates, preserves
+          <code>pinnedValue</code> beside <code>candidateValue</code> on conflict, and tears down all listeners on disconnect.
+        </p>
+      </article>
+    </section>
+
+    <figure class="arch-figure">
+      <svg class="arch-svg" viewBox="0 0 980 230" role="img" aria-labelledby="arch-title arch-desc">
+        <title id="arch-title">Reactive Prompt Cell Architecture Flow</title>
+        <desc id="arch-desc">
+          Flow from DOM attributes (watch, mode, policy) to content-addressed cache lookup, execution gate, human pin and conflict resolution, and keyed Collection IVM row propagation.
+        </desc>
+        <defs>
+          <marker id="arrow-ink" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#57534e" />
+          </marker>
+          <marker id="arrow-warn" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#92400e" />
+          </marker>
+        </defs>
+
+        <rect class="svg-box" x="14" y="24" width="195" height="84" rx="6" />
+        <text class="svg-title" x="26" y="48">1. DOM Attributes</text>
+        <text class="svg-sub" x="26" y="68">watch="#topic, #tone"</text>
+        <text class="svg-sub" x="26" y="84">mode="auto|debounce|manual"</text>
+        <text class="svg-sub" x="26" y="100">policy="switch|exhaust|concat"</text>
+
+        <line class="svg-edge" x1="209" y1="66" x2="245" y2="66" marker-end="url(#arrow-ink)" />
+
+        <rect class="svg-box-ok" x="252" y="24" width="205" height="84" rx="6" />
+        <text class="svg-title" x="264" y="48">2. Content Cache</text>
+        <text class="svg-sub" x="264" y="68">fnv64(resolvedPrompt, config)</text>
+        <text class="svg-sub" x="264" y="84">HIT -&gt; ready (0 network)</text>
+        <text class="svg-sub" x="264" y="100">MISS -&gt; check mode gate</text>
+
+        <line class="svg-edge" x1="457" y1="66" x2="493" y2="66" marker-end="url(#arrow-ink)" />
+
+        <rect class="svg-box-accent" x="500" y="24" width="215" height="84" rx="6" />
+        <text class="svg-title" x="512" y="48">3. Gate &amp; Runner</text>
+        <text class="svg-sub" x="512" y="68">manual -&gt; stale | frozen -&gt; block</text>
+        <text class="svg-sub" x="512" y="84">LanguageModel OR /api/cell-run</text>
+        <text class="svg-sub" x="512" y="100">AbortSignal + NDJSON stream</text>
+
+        <line class="svg-edge" x1="715" y1="66" x2="751" y2="66" marker-end="url(#arrow-ink)" />
+
+        <rect class="svg-box-warn" x="758" y="24" width="208" height="84" rx="6" />
+        <text class="svg-title" x="770" y="48">4. Pin &amp; Conflict</text>
+        <text class="svg-sub" x="770" y="68">pinnedValue + candidateValue</text>
+        <text class="svg-sub" x="770" y="84">keepPinned | acceptCandidate</text>
+        <text class="svg-sub" x="770" y="100">mergeCandidate -&gt; downstream</text>
+
+        <rect class="svg-box" x="14" y="136" width="952" height="74" rx="6" />
+        <text class="svg-title" x="28" y="159">5. Keyed Collection IVM (Feature Matrix Table)</text>
+        <text class="svg-sub" x="28" y="178">Row 1 [hash unchanged: cached]   |   Row 2 [edited: recomputed]   |   Row 3 [hash unchanged: cached]   -&gt;   Incremental Rollup</text>
+        <text class="svg-sub" x="28" y="196">disconnectedCallback(): AbortController.abort() cancels in-flight fetch/session and detaches all DOM listeners (0 leaks)</text>
+        <line class="svg-edge-dashed" x1="862" y1="108" x2="862" y2="134" marker-end="url(#arrow-warn)" />
+      </svg>
+      <figcaption>
+        Figure 1. Declarative DOM attributes bind directly to <code>CellGraphEngine</code>, content-addressed cache lookups,
+        human-pin conflict gates, and keyed row IVM.
+      </figcaption>
+    </figure>
+
+    <section class="try-guide" aria-label="3 things to try">
+      <div class="try-guide-header">
+        <h2>3 Things To Try</h2>
+        <span class="small-note">Direct actions that execute against the live reactive graph and log every wire frame below.</span>
+      </div>
+      <div class="try-grid">
+        <article class="try-item">
+          <div>
+            <h3>1. Verify Cache Hit Skips Runner</h3>
+            <p>Mutates <code>#topic</code> to a new string, waits for completion, then reverts to the prior topic to verify <code>data-cache="hit"</code> with 0 network calls.</p>
+          </div>
+          <button type="button" class="btn btn-primary" id="try-cache-hit">Run Cache Hit Sequence</button>
+        </article>
+        <article class="try-item">
+          <div>
+            <h3>2. Pin Edit &amp; Trigger Conflict</h3>
+            <p>Pins a human override on <code>#cell-outline</code>, changes upstream <code>#topic</code>, and opens the conflict banner preserving both values.</p>
+          </div>
+          <button type="button" class="btn btn-warn" id="try-pin-conflict">Run Pin &amp; Conflict Demo</button>
+        </article>
+        <article class="try-item">
+          <div>
+            <h3>3. Isolate 1-Row IVM Update</h3>
+            <p>Switches to the Launch Studio and updates Row 2 only, highlighting <code>recomputed</code> on Row 2 + Rollup while sibling rows stay <code>cached</code>.</p>
+          </div>
+          <button type="button" class="btn btn-ok" id="try-ivm-row">Edit Single Matrix Row</button>
+        </article>
+      </div>
+    </section>
+
+    <section class="runtime-bar" aria-label="Execution runtime controls and telemetry">
+      <div class="runtime-backend-group">
+        <label class="field-label" for="backend-mode">
+          Inference Backend
+        </label>
+        <select class="compact-select" id="backend-mode">
+          <option value="auto">Auto (Built-in AI -&gt; Worker fallback)</option>
+          <option value="builtin">Chrome Built-in AI (LanguageModel)</option>
+          <option value="worker">Cloudflare Worker (/api/cell-run)</option>
+        </select>
+        <span class="badge" id="builtin-ai-status">Detecting LanguageModel...</span>
+      </div>
+      <div class="runtime-metrics" aria-live="polite">
+        <span class="metric-pill">Runner Calls: <strong id="metric-runs">0</strong></span>
+        <span class="metric-pill">Cache Hits: <strong id="metric-hits">0</strong></span>
+        <span class="metric-pill">Aborts: <strong id="metric-aborts">0</strong></span>
+        <span class="metric-pill">Frozen Blocks: <strong id="metric-frozen">0</strong></span>
+        <span class="metric-pill">Listeners: <strong id="metric-listeners">0</strong></span>
+        <span class="metric-pill">Est. Tokens: <strong id="metric-tokens">0</strong></span>
+      </div>
+    </section>
+
+    <div class="tabs-bar" role="tablist" aria-label="Workbench Views">
+      <button type="button" role="tab" class="tab-btn" id="tab-simple" aria-selected="true" aria-controls="panel-simple">
+        1. Simple Tests (3-Cell DOM Graph)
+      </button>
+      <button type="button" role="tab" class="tab-btn" id="tab-studio" aria-selected="false" aria-controls="panel-studio" tabindex="-1">
+        2. Complex App Stress Test (Launch Brief &amp; Matrix Studio)
+      </button>
+    </div>
+
+    <section id="panel-simple" class="tab-panel" role="tabpanel" aria-labelledby="tab-simple">
+      <div class="panel-card">
+        <div class="panel-header">
+          <h2>Upstream Inputs</h2>
+          <span class="small-note">Values read directly from DOM inputs declared in <code>watch="#topic, #tone"</code>.</span>
+        </div>
+        <div class="field-grid">
+          <label class="field-label" for="topic">
+            Topic (#topic)
+            <input class="text-input" id="topic" type="text" value="Declarative Prompt Cells">
+          </label>
+          <label class="field-label" for="tone">
+            Tone (#tone)
+            <select class="select-input" id="tone">
+              <option value="concise technical">concise technical</option>
+              <option value="executive brief">executive brief</option>
+              <option value="operator checklist">operator checklist</option>
+            </select>
+          </label>
+        </div>
+      </div>
+
+      <div class="panel-card">
+        <div class="panel-header">
+          <h2>1-Click Verification Scenarios</h2>
+          <div class="btn-row">
+            <button type="button" class="btn" id="btn-test-mutate">Mutate Upstream</button>
+            <button type="button" class="btn btn-warn" id="btn-test-conflict">Pin Cell &amp; Trigger Conflict</button>
+            <button type="button" class="btn" id="btn-test-freeze">Freeze Cell</button>
+            <button type="button" class="btn" id="btn-test-manual">Manual Gate Mode</button>
+            <button type="button" class="btn btn-danger" id="btn-test-disconnect">Disconnect &amp; Verify 0 Leaks</button>
+          </div>
+        </div>
+        <p class="small-note">Each test exercises the real <code>&lt;ai-prompt&gt;</code> elements below and records the observed state transitions.</p>
+        <ul class="test-results-list" id="simple-test-log" aria-live="polite"></ul>
+        <div id="ephemeral-host" hidden></div>
+      </div>
+
+      <div class="grid-2">
+        <article class="cell-card" id="card-cell-outline" data-cell-state="idle">
+          <div class="cell-card-head">
+            <div class="cell-title-group">
+              <h3>Cell 1: <code>#cell-outline</code></h3>
+              <div class="cell-meta-line">
+                <span>watch: <code>#topic, #tone</code></span>
+                <span class="badge" id="badge-cell-outline-state" data-state="idle">idle</span>
+                <span class="badge" id="badge-cell-outline-cache">cache: none</span>
+                <span class="badge" id="badge-cell-outline-tokens">0 tok</span>
+              </div>
+            </div>
+            <div class="cell-controls">
+              <select class="compact-select" id="ctrl-cell-outline-mode" aria-label="Execution mode for cell-outline">
+                <option value="auto">mode: auto</option>
+                <option value="debounce">mode: debounce</option>
+                <option value="manual">mode: manual</option>
+                <option value="frozen">mode: frozen</option>
+              </select>
+              <select class="compact-select" id="ctrl-cell-outline-policy" aria-label="Concurrency policy for cell-outline">
+                <option value="switch">policy: switch</option>
+                <option value="exhaust">policy: exhaust</option>
+                <option value="concat">policy: concat</option>
+              </select>
+              <button type="button" class="btn btn-primary" id="btn-run-cell-outline">Run</button>
+              <button type="button" class="btn" id="btn-pin-cell-outline">Edit / Pin</button>
+            </div>
+          </div>
+
+          <ai-prompt
+            id="cell-outline"
+            label="Outline Cell"
+            watch="#topic, #tone"
+            mode="auto"
+            policy="switch"
+            prompt="Generate a 3-point technical outline.&#10;Topic: {{topic}}&#10;Tone: {{tone}}"
+          ></ai-prompt>
+
+          <div id="pin-editor-cell-outline" hidden>
+            <label class="field-label" for="pin-input-cell-outline">
+              Manual Edit (Pinning freezes upstream overwrite and propagates downstream)
+              <textarea class="textarea-input" id="pin-input-cell-outline"></textarea>
+            </label>
+            <div class="btn-row">
+              <button type="button" class="btn btn-ok" id="btn-save-pin-cell-outline">Save &amp; Pin Edit</button>
+              <button type="button" class="btn" id="btn-cancel-pin-cell-outline">Cancel</button>
+            </div>
+          </div>
+
+          <div class="conflict-banner" id="conflict-cell-outline" hidden>
+            <div class="conflict-banner-title">Conflict: Upstream input updated while #cell-outline is pinned</div>
+            <div class="conflict-diff-grid">
+              <div class="conflict-pane">
+                <div class="conflict-pane-label">Pinned Human Edit (active output)</div>
+                <div class="conflict-pane-text" id="conflict-pinned-cell-outline"></div>
+              </div>
+              <div class="conflict-pane">
+                <div class="conflict-pane-label">Regenerated Candidate</div>
+                <div class="conflict-pane-text" id="conflict-cand-cell-outline"></div>
+              </div>
+            </div>
+            <div class="btn-row">
+              <button type="button" class="btn btn-ok" id="btn-keep-cell-outline">Keep My Edit</button>
+              <button type="button" class="btn btn-primary" id="btn-accept-cell-outline">Accept Regenerated</button>
+              <button type="button" class="btn btn-warn" id="btn-merge-cell-outline">Merge</button>
+            </div>
+          </div>
+        </article>
+
+        <article class="cell-card" id="card-cell-draft" data-cell-state="idle">
+          <div class="cell-card-head">
+            <div class="cell-title-group">
+              <h3>Cell 2: <code>#cell-draft</code></h3>
+              <div class="cell-meta-line">
+                <span>watch: <code>#cell-outline, #tone</code></span>
+                <span class="badge" id="badge-cell-draft-state" data-state="idle">idle</span>
+                <span class="badge" id="badge-cell-draft-cache">cache: none</span>
+                <span class="badge" id="badge-cell-draft-tokens">0 tok</span>
+              </div>
+            </div>
+            <div class="cell-controls">
+              <select class="compact-select" id="ctrl-cell-draft-mode" aria-label="Execution mode for cell-draft">
+                <option value="auto">mode: auto</option>
+                <option value="debounce">mode: debounce</option>
+                <option value="manual">mode: manual</option>
+                <option value="frozen">mode: frozen</option>
+              </select>
+              <select class="compact-select" id="ctrl-cell-draft-policy" aria-label="Concurrency policy for cell-draft">
+                <option value="switch">policy: switch</option>
+                <option value="exhaust">policy: exhaust</option>
+                <option value="concat">policy: concat</option>
+              </select>
+              <button type="button" class="btn btn-primary" id="btn-run-cell-draft">Run</button>
+              <button type="button" class="btn" id="btn-pin-cell-draft">Edit / Pin</button>
+            </div>
+          </div>
+
+          <ai-prompt
+            id="cell-draft"
+            label="Draft Cell"
+            watch="#cell-outline, #tone"
+            mode="auto"
+            policy="switch"
+            prompt="Draft a concise summary paragraph from this outline.&#10;Tone: {{tone}}&#10;Outline: {{cell-outline}}"
+          ></ai-prompt>
+
+          <div id="pin-editor-cell-draft" hidden>
+            <label class="field-label" for="pin-input-cell-draft">
+              Manual Edit (Pinning preserves this draft across upstream changes)
+              <textarea class="textarea-input" id="pin-input-cell-draft"></textarea>
+            </label>
+            <div class="btn-row">
+              <button type="button" class="btn btn-ok" id="btn-save-pin-cell-draft">Save &amp; Pin Edit</button>
+              <button type="button" class="btn" id="btn-cancel-pin-cell-draft">Cancel</button>
+            </div>
+          </div>
+
+          <div class="conflict-banner" id="conflict-cell-draft" hidden>
+            <div class="conflict-banner-title">Conflict: Upstream #cell-outline updated while #cell-draft is pinned</div>
+            <div class="conflict-diff-grid">
+              <div class="conflict-pane">
+                <div class="conflict-pane-label">Pinned Human Edit (active output)</div>
+                <div class="conflict-pane-text" id="conflict-pinned-cell-draft"></div>
+              </div>
+              <div class="conflict-pane">
+                <div class="conflict-pane-label">Regenerated Candidate</div>
+                <div class="conflict-pane-text" id="conflict-cand-cell-draft"></div>
+              </div>
+            </div>
+            <div class="btn-row">
+              <button type="button" class="btn btn-ok" id="btn-keep-cell-draft">Keep My Edit</button>
+              <button type="button" class="btn btn-primary" id="btn-accept-cell-draft">Accept Regenerated</button>
+              <button type="button" class="btn btn-warn" id="btn-merge-cell-draft">Merge</button>
+            </div>
+          </div>
+        </article>
+      </div>
+
+      <div class="panel-card">
+        <div class="panel-header">
+          <h2>Live DOM Attribute Inspector</h2>
+          <span class="small-note">Reads real DOM attributes directly off the mounted <code>&lt;ai-prompt&gt;</code> elements.</span>
+        </div>
+        <div class="table-scroll">
+          <table class="inspector-table">
+            <thead>
+              <tr>
+                <th>Element ID</th>
+                <th><code>data-state</code></th>
+                <th><code>aria-busy</code></th>
+                <th><code>mode</code></th>
+                <th><code>policy</code></th>
+                <th><code>watch</code></th>
+                <th><code>data-hash</code></th>
+                <th><code>data-cache</code></th>
+                <th><code>data-listeners</code></th>
+              </tr>
+            </thead>
+            <tbody id="dom-inspector-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section id="panel-studio" class="tab-panel" role="tabpanel" aria-labelledby="tab-studio" hidden>
+      <div class="panel-card">
+        <div class="panel-header">
+          <h2>Launch Brief &amp; Feature Matrix Studio — Shared Inputs</h2>
+          <span class="small-note">Edits propagate according to each deliverable cell's independent cost policy.</span>
+        </div>
+        <div class="field-grid">
+          <label class="field-label" for="studio-product">
+            Product
+            <input class="text-input" id="studio-product" type="text" value="EdgeCell Studio v2">
+          </label>
+          <label class="field-label" for="studio-audience">
+            Audience
+            <input class="text-input" id="studio-audience" type="text" value="Platform &amp; AI systems engineers">
+          </label>
+          <label class="field-label" for="studio-budget">
+            Budget Guardrail
+            <input class="text-input" id="studio-budget" type="text" value="$0.02 / session">
+          </label>
+          <label class="field-label" for="studio-tone">
+            Tone
+            <select class="select-input" id="studio-tone">
+              <option value="direct architectural">direct architectural</option>
+              <option value="release notes">release notes</option>
+              <option value="security review">security review</option>
+            </select>
+          </label>
+        </div>
+      </div>
+
+      <div class="panel-card">
+        <div class="panel-header">
+          <div>
+            <h3>Keyed Collection IVM — Feature Matrix</h3>
+            <p class="small-note">Editing one row recomputes only that keyed row and the incremental rollup. Unchanged sibling rows show <code>cached</code>.</p>
+          </div>
+          <div class="btn-row">
+            <button type="button" class="btn btn-primary" id="btn-add-ivm-row">+ Add Row</button>
+          </div>
+        </div>
+        <div class="table-scroll">
+          <table class="inspector-table">
+            <thead>
+              <tr>
+                <th>Row Key</th>
+                <th>Feature</th>
+                <th>Spec</th>
+                <th>Priority</th>
+                <th>Hash</th>
+                <th>Runs</th>
+                <th>IVM Status</th>
+                <th>Output Preview</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody id="ivm-matrix-tbody"></tbody>
+          </table>
+        </div>
+        <div class="panel-card" id="ivm-rollup-summary-box">
+          <div class="cell-meta-line">
+            <span>Incremental Rollup:</span>
+            <span class="badge" id="ivm-rollup-count">0 rows</span>
+            <span class="badge" id="ivm-rollup-computes">0 rollups</span>
+            <span class="badge" id="ivm-rollup-tokens">0 est. tokens</span>
+            <span class="badge" id="ivm-rollup-hash">hash: -</span>
+          </div>
+          <output id="matrix" hidden></output>
+        </div>
+      </div>
+
+      <div class="grid-2" id="studio-deliverables-grid">
+        <article class="cell-card" id="card-cell-brief" data-cell-state="idle">
+          <div class="cell-card-head">
+            <div class="cell-title-group">
+              <h3>Executive Brief</h3>
+              <div class="cell-meta-line">
+                <span class="badge" id="badge-cell-brief-state" data-state="idle">idle</span>
+                <span class="badge" id="badge-cell-brief-cache">cache: none</span>
+                <span class="badge" id="badge-cell-brief-tokens">0 tok</span>
+              </div>
+            </div>
+            <div class="cell-controls">
+              <select class="compact-select" id="ctrl-cell-brief-mode" aria-label="Mode for Executive Brief">
+                <option value="auto" selected>auto</option>
+                <option value="debounce">debounce</option>
+                <option value="manual">manual</option>
+                <option value="frozen">frozen</option>
+              </select>
+              <select class="compact-select" id="ctrl-cell-brief-policy" aria-label="Policy for Executive Brief">
+                <option value="switch">switch</option>
+                <option value="exhaust">exhaust</option>
+                <option value="concat">concat</option>
+              </select>
+              <button type="button" class="btn btn-primary" id="btn-run-cell-brief">Run</button>
+              <button type="button" class="btn" id="btn-pin-cell-brief">Edit / Pin</button>
+            </div>
+          </div>
+          <ai-prompt
+            id="cell-brief"
+            label="Executive Brief"
+            watch="#studio-product, #studio-audience, #studio-budget, #studio-tone, #matrix"
+            mode="auto"
+            policy="switch"
+            prompt="Write an Executive Launch Brief.&#10;Product: {{studio-product}}&#10;Audience: {{studio-audience}}&#10;Budget: {{studio-budget}}&#10;Tone: {{studio-tone}}&#10;Feature Matrix: {{matrix}}"
+          ></ai-prompt>
+          <div id="pin-editor-cell-brief" hidden>
+            <label class="field-label" for="pin-input-cell-brief">
+              Pin Manual Edit
+              <textarea class="textarea-input" id="pin-input-cell-brief"></textarea>
+            </label>
+            <div class="btn-row">
+              <button type="button" class="btn btn-ok" id="btn-save-pin-cell-brief">Save &amp; Pin</button>
+              <button type="button" class="btn" id="btn-cancel-pin-cell-brief">Cancel</button>
+            </div>
+          </div>
+          <div class="conflict-banner" id="conflict-cell-brief" hidden>
+            <div class="conflict-banner-title">Conflict detected on Executive Brief</div>
+            <div class="conflict-diff-grid">
+              <div class="conflict-pane">
+                <div class="conflict-pane-label">Pinned Human Edit</div>
+                <div class="conflict-pane-text" id="conflict-pinned-cell-brief"></div>
+              </div>
+              <div class="conflict-pane">
+                <div class="conflict-pane-label">Regenerated Candidate</div>
+                <div class="conflict-pane-text" id="conflict-cand-cell-brief"></div>
+              </div>
+            </div>
+            <div class="btn-row">
+              <button type="button" class="btn btn-ok" id="btn-keep-cell-brief">Keep My Edit</button>
+              <button type="button" class="btn btn-primary" id="btn-accept-cell-brief">Accept Regenerated</button>
+              <button type="button" class="btn btn-warn" id="btn-merge-cell-brief">Merge</button>
+            </div>
+          </div>
+        </article>
+
+        <article class="cell-card" id="card-cell-social" data-cell-state="idle">
+          <div class="cell-card-head">
+            <div class="cell-title-group">
+              <h3>Social Thread</h3>
+              <div class="cell-meta-line">
+                <span class="badge" id="badge-cell-social-state" data-state="idle">idle</span>
+                <span class="badge" id="badge-cell-social-cache">cache: none</span>
+                <span class="badge" id="badge-cell-social-tokens">0 tok</span>
+              </div>
+            </div>
+            <div class="cell-controls">
+              <select class="compact-select" id="ctrl-cell-social-mode" aria-label="Mode for Social Thread">
+                <option value="auto">auto</option>
+                <option value="debounce" selected>debounce (350ms)</option>
+                <option value="manual">manual</option>
+                <option value="frozen">frozen</option>
+              </select>
+              <select class="compact-select" id="ctrl-cell-social-policy" aria-label="Policy for Social Thread">
+                <option value="switch">switch</option>
+                <option value="exhaust">exhaust</option>
+                <option value="concat">concat</option>
+              </select>
+              <button type="button" class="btn btn-primary" id="btn-run-cell-social">Run</button>
+              <button type="button" class="btn" id="btn-pin-cell-social">Edit / Pin</button>
+            </div>
+          </div>
+          <ai-prompt
+            id="cell-social"
+            label="Social Thread"
+            watch="#studio-product, #studio-audience, #studio-budget, #studio-tone, #cell-brief"
+            mode="debounce"
+            debounce="350"
+            policy="switch"
+            prompt="Write a 3-post technical thread.&#10;Product: {{studio-product}}&#10;Audience: {{studio-audience}}&#10;Budget: {{studio-budget}}&#10;Tone: {{studio-tone}}&#10;Brief: {{cell-brief}}"
+          ></ai-prompt>
+          <div id="pin-editor-cell-social" hidden>
+            <label class="field-label" for="pin-input-cell-social">
+              Pin Manual Edit
+              <textarea class="textarea-input" id="pin-input-cell-social"></textarea>
+            </label>
+            <div class="btn-row">
+              <button type="button" class="btn btn-ok" id="btn-save-pin-cell-social">Save &amp; Pin</button>
+              <button type="button" class="btn" id="btn-cancel-pin-cell-social">Cancel</button>
+            </div>
+          </div>
+          <div class="conflict-banner" id="conflict-cell-social" hidden>
+            <div class="conflict-banner-title">Conflict detected on Social Thread</div>
+            <div class="conflict-diff-grid">
+              <div class="conflict-pane">
+                <div class="conflict-pane-label">Pinned Human Edit</div>
+                <div class="conflict-pane-text" id="conflict-pinned-cell-social"></div>
+              </div>
+              <div class="conflict-pane">
+                <div class="conflict-pane-label">Regenerated Candidate</div>
+                <div class="conflict-pane-text" id="conflict-cand-cell-social"></div>
+              </div>
+            </div>
+            <div class="btn-row">
+              <button type="button" class="btn btn-ok" id="btn-keep-cell-social">Keep My Edit</button>
+              <button type="button" class="btn btn-primary" id="btn-accept-cell-social">Accept Regenerated</button>
+              <button type="button" class="btn btn-warn" id="btn-merge-cell-social">Merge</button>
+            </div>
+          </div>
+        </article>
+
+        <article class="cell-card" id="card-cell-faq" data-cell-state="idle">
+          <div class="cell-card-head">
+            <div class="cell-title-group">
+              <h3>Operator FAQ</h3>
+              <div class="cell-meta-line">
+                <span class="badge" id="badge-cell-faq-state" data-state="idle">idle</span>
+                <span class="badge" id="badge-cell-faq-cache">cache: none</span>
+                <span class="badge" id="badge-cell-faq-tokens">0 tok</span>
+              </div>
+            </div>
+            <div class="cell-controls">
+              <select class="compact-select" id="ctrl-cell-faq-mode" aria-label="Mode for Operator FAQ">
+                <option value="auto">auto</option>
+                <option value="debounce">debounce</option>
+                <option value="manual" selected>manual</option>
+                <option value="frozen">frozen</option>
+              </select>
+              <select class="compact-select" id="ctrl-cell-faq-policy" aria-label="Policy for Operator FAQ">
+                <option value="switch">switch</option>
+                <option value="exhaust">exhaust</option>
+                <option value="concat">concat</option>
+              </select>
+              <button type="button" class="btn btn-primary" id="btn-run-cell-faq">Run (~0 est. tokens)</button>
+              <button type="button" class="btn" id="btn-pin-cell-faq">Edit / Pin</button>
+            </div>
+          </div>
+          <ai-prompt
+            id="cell-faq"
+            label="Operator FAQ"
+            watch="#studio-product, #studio-budget, #matrix, #cell-brief"
+            mode="manual"
+            policy="switch"
+            prompt="Write an operator FAQ.&#10;Product: {{studio-product}}&#10;Budget: {{studio-budget}}&#10;Feature Matrix: {{matrix}}&#10;Brief: {{cell-brief}}"
+          ></ai-prompt>
+          <div id="pin-editor-cell-faq" hidden>
+            <label class="field-label" for="pin-input-cell-faq">
+              Pin Manual Edit
+              <textarea class="textarea-input" id="pin-input-cell-faq"></textarea>
+            </label>
+            <div class="btn-row">
+              <button type="button" class="btn btn-ok" id="btn-save-pin-cell-faq">Save &amp; Pin</button>
+              <button type="button" class="btn" id="btn-cancel-pin-cell-faq">Cancel</button>
+            </div>
+          </div>
+          <div class="conflict-banner" id="conflict-cell-faq" hidden>
+            <div class="conflict-banner-title">Conflict detected on Operator FAQ</div>
+            <div class="conflict-diff-grid">
+              <div class="conflict-pane">
+                <div class="conflict-pane-label">Pinned Human Edit</div>
+                <div class="conflict-pane-text" id="conflict-pinned-cell-faq"></div>
+              </div>
+              <div class="conflict-pane">
+                <div class="conflict-pane-label">Regenerated Candidate</div>
+                <div class="conflict-pane-text" id="conflict-cand-cell-faq"></div>
+              </div>
+            </div>
+            <div class="btn-row">
+              <button type="button" class="btn btn-ok" id="btn-keep-cell-faq">Keep My Edit</button>
+              <button type="button" class="btn btn-primary" id="btn-accept-cell-faq">Accept Regenerated</button>
+              <button type="button" class="btn btn-warn" id="btn-merge-cell-faq">Merge</button>
+            </div>
+          </div>
+        </article>
+
+        <article class="cell-card" id="card-cell-audit" data-cell-state="frozen">
+          <div class="cell-card-head">
+            <div class="cell-title-group">
+              <h3>Compliance Audit</h3>
+              <div class="cell-meta-line">
+                <span class="badge" id="badge-cell-audit-state" data-state="frozen">frozen</span>
+                <span class="badge" id="badge-cell-audit-cache">cache: none</span>
+                <span class="badge" id="badge-cell-audit-tokens">0 tok</span>
+              </div>
+            </div>
+            <div class="cell-controls">
+              <button type="button" class="btn" id="btn-toggle-freeze-audit">Unfreeze</button>
+              <select class="compact-select" id="ctrl-cell-audit-mode" aria-label="Mode for Compliance Audit">
+                <option value="auto">auto</option>
+                <option value="debounce">debounce</option>
+                <option value="manual">manual</option>
+                <option value="frozen" selected>frozen</option>
+              </select>
+              <select class="compact-select" id="ctrl-cell-audit-policy" aria-label="Policy for Compliance Audit">
+                <option value="switch">switch</option>
+                <option value="exhaust">exhaust</option>
+                <option value="concat">concat</option>
+              </select>
+              <button type="button" class="btn btn-primary" id="btn-run-cell-audit">Run</button>
+              <button type="button" class="btn" id="btn-pin-cell-audit">Edit / Pin</button>
+            </div>
+          </div>
+          <ai-prompt
+            id="cell-audit"
+            label="Compliance Audit"
+            watch="#studio-product, #studio-budget, #matrix, #cell-brief"
+            mode="frozen"
+            policy="switch"
+            prompt="Run a compliance &amp; spend audit.&#10;Product: {{studio-product}}&#10;Budget: {{studio-budget}}&#10;Feature Matrix: {{matrix}}&#10;Brief: {{cell-brief}}"
+          ></ai-prompt>
+          <div id="pin-editor-cell-audit" hidden>
+            <label class="field-label" for="pin-input-cell-audit">
+              Pin Manual Edit
+              <textarea class="textarea-input" id="pin-input-cell-audit"></textarea>
+            </label>
+            <div class="btn-row">
+              <button type="button" class="btn btn-ok" id="btn-save-pin-cell-audit">Save &amp; Pin</button>
+              <button type="button" class="btn" id="btn-cancel-pin-cell-audit">Cancel</button>
+            </div>
+          </div>
+          <div class="conflict-banner" id="conflict-cell-audit" hidden>
+            <div class="conflict-banner-title">Conflict detected on Compliance Audit</div>
+            <div class="conflict-diff-grid">
+              <div class="conflict-pane">
+                <div class="conflict-pane-label">Pinned Human Edit</div>
+                <div class="conflict-pane-text" id="conflict-pinned-cell-audit"></div>
+              </div>
+              <div class="conflict-pane">
+                <div class="conflict-pane-label">Regenerated Candidate</div>
+                <div class="conflict-pane-text" id="conflict-cand-cell-audit"></div>
+              </div>
+            </div>
+            <div class="btn-row">
+              <button type="button" class="btn btn-ok" id="btn-keep-cell-audit">Keep My Edit</button>
+              <button type="button" class="btn btn-primary" id="btn-accept-cell-audit">Accept Regenerated</button>
+              <button type="button" class="btn btn-warn" id="btn-merge-cell-audit">Merge</button>
+            </div>
+          </div>
+        </article>
+      </div>
+
+      <div class="grid-2">
+        <div class="panel-card">
+          <div class="panel-header">
+            <h3>Live SVG Dependency Minimap</h3>
+            <span class="small-note">Live node states across shared inputs, IVM rollup, and 4 deliverable cells.</span>
+          </div>
+          <svg class="minimap-svg" viewBox="0 0 640 200" role="img" aria-label="Live dependency graph minimap">
+            <line class="svg-edge" x1="150" y1="50" x2="215" y2="50" />
+            <line class="svg-edge" x1="150" y1="145" x2="215" y2="105" />
+            <line class="svg-edge" x1="355" y1="50" x2="430" y2="34" />
+            <line class="svg-edge" x1="355" y1="50" x2="430" y2="82" />
+            <line class="svg-edge" x1="355" y1="50" x2="430" y2="130" />
+            <line class="svg-edge" x1="355" y1="50" x2="430" y2="178" />
+            <line class="svg-edge" x1="150" y1="145" x2="430" y2="130" />
+            <line class="svg-edge" x1="150" y1="145" x2="430" y2="178" />
+
+            <g class="minimap-node" id="mini-inputs" data-state="ready">
+              <rect x="12" y="24" width="138" height="52" rx="5" />
+              <text class="svg-title" x="22" y="46">Shared Inputs</text>
+              <text class="svg-sub" x="22" y="64">Product / Tone / Budget</text>
+            </g>
+
+            <g class="minimap-node" id="mini-matrix" data-state="ready">
+              <rect x="12" y="118" width="138" height="54" rx="5" />
+              <text class="svg-title" x="22" y="140">IVM Matrix</text>
+              <text class="svg-sub" id="mini-matrix-sub" x="22" y="158">4 rows | cached</text>
+            </g>
+
+            <g class="minimap-node" id="mini-cell-brief" data-state="idle">
+              <rect x="215" y="24" width="140" height="52" rx="5" />
+              <text class="svg-title" x="225" y="46">Executive Brief</text>
+              <text class="svg-sub" id="mini-cell-brief-sub" x="225" y="64">auto | idle</text>
+            </g>
+
+            <g class="minimap-node" id="mini-cell-social" data-state="idle">
+              <rect x="430" y="12" width="196" height="40" rx="5" />
+              <text class="svg-title" x="440" y="31">Social Thread</text>
+              <text class="svg-sub" id="mini-cell-social-sub" x="440" y="45">debounce | idle</text>
+            </g>
+
+            <g class="minimap-node" id="mini-cell-faq" data-state="idle">
+              <rect x="430" y="62" width="196" height="40" rx="5" />
+              <text class="svg-title" x="440" y="81">Operator FAQ</text>
+              <text class="svg-sub" id="mini-cell-faq-sub" x="440" y="95">manual | idle</text>
+            </g>
+
+            <g class="minimap-node" id="mini-cell-audit" data-state="frozen">
+              <rect x="430" y="112" width="196" height="40" rx="5" />
+              <text class="svg-title" x="440" y="131">Compliance Audit</text>
+              <text class="svg-sub" id="mini-cell-audit-sub" x="440" y="145">frozen | frozen</text>
+            </g>
+
+            <g class="minimap-node" id="mini-rollup" data-state="ready">
+              <rect x="430" y="160" width="196" height="34" rx="5" />
+              <text class="svg-sub" id="mini-rollup-sub" x="440" y="181">Rollup: 1 compute</text>
+            </g>
+          </svg>
+        </div>
+
+        <div class="panel-card">
+          <div class="panel-header">
+            <h3>Time-Travel Event Log Scrubber</h3>
+            <button type="button" class="btn" id="btn-scrubber-live" disabled>Return to Live</button>
+          </div>
+          <div class="scrubber-controls">
+            <button type="button" class="btn" id="btn-scrubber-prev">Prev</button>
+            <input class="scrubber-range" id="scrubber-range" type="range" min="0" max="0" value="0" aria-label="Time-travel event sequence">
+            <button type="button" class="btn" id="btn-scrubber-next">Next</button>
+            <span class="badge" id="scrubber-pos">Live (0 / 0)</span>
+          </div>
+          <pre class="code-view" id="scrubber-detail" tabindex="0"><code>Waiting for graph events...</code></pre>
+        </div>
+      </div>
+
+      <section class="panel-card" aria-label="Where this model scales versus where it breaks">
+        <div class="panel-header">
+          <h2>Where This Model Scales vs. Where It Breaks</h2>
+          <span class="small-note">Architectural boundaries observed in declarative reactive prompt graphs.</span>
+        </div>
+        <div class="scale-compare">
+          <div class="scale-col">
+            <h3>Where It Scales</h3>
+            <ul>
+              <li><strong>Inspectable DAGs:</strong> Every dependency edge is a CSS selector in <code>watch</code>, verifiable in DOM DevTools without stepping through closures.</li>
+              <li><strong>Bounded cost under typing:</strong> <code>debounce</code>, <code>manual</code>, and <code>frozen</code> gates keep intermediate edits from hitting the network.</li>
+              <li><strong>Repeated state transitions:</strong> Content-addressed hashing (<code>fnv64(prompt, config)</code>) resolves undo/revert and duplicate rows with 0 inference tokens.</li>
+              <li><strong>Large feature tables:</strong> Keyed IVM recomputes only the edited row + incremental rollup instead of N rows.</li>
+            </ul>
+          </div>
+          <div class="scale-col">
+            <h3>Where It Breaks</h3>
+            <ul>
+              <li><strong>Cyclic watch selectors:</strong> Mutually watching cells form cycles unless prevented by topological traversal or explicit pin barriers.</li>
+              <li><strong>High-temperature sampling:</strong> Non-deterministic generation (<code>temperature &gt; 0</code>) makes cache hits stale when callers want fresh stochastic samples.</li>
+              <li><strong>Unbounded auto fan-out:</strong> A shared root input connected to 50 <code>mode="auto"</code> cells still bursts 50 concurrent runs if none use <code>manual</code> or <code>debounce</code>.</li>
+              <li><strong>Semantic drift across pins:</strong> Human-pinned cells keep exact text across upstream schema changes until an operator manually resolves every downstream <code>conflict</code>.</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+    </section>
+
+    <section class="wire-section" aria-label="Code and HTTP Wire Inspector">
+      <details name="wire" open>
+        <summary>
+          <span>HTTP Wire &amp; Execution Stream Inspector</span>
+          <span class="badge" id="wire-event-count">0 wire frames</span>
+        </summary>
+        <pre class="code-view" id="wire-log-pre" tabindex="0"><code id="wire-log-code">Initializing reactive graph...</code></pre>
+      </details>
+
+      <details name="wire">
+        <summary>
+          <span>Content-Addressed Cache Entries (<code>PromptCache</code>)</span>
+          <span class="badge" id="cache-inspector-count">0 entries</span>
+        </summary>
+        <pre class="code-view" id="cache-inspector-pre" tabindex="0"><code id="cache-inspector-code">Cache is empty.</code></pre>
+      </details>
+
+      <details name="wire">
+        <summary>
+          <span>Live Declarative <code>&lt;ai-prompt&gt;</code> DOM Snapshot</span>
+          <span class="badge">Live Attributes</span>
+        </summary>
+        <pre class="code-view" id="dom-snapshot-pre" tabindex="0"><code id="dom-snapshot-code">Loading DOM snapshot...</code></pre>
+      </details>
+    </section>
+  </main>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
