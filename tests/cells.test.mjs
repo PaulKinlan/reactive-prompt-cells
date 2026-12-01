@@ -337,12 +337,33 @@ test('7. Worker POST /api/cell-run streams valid NDJSON, emits CSP on /, and res
     props: {},
   };
 
-  // Verify GET / applies strict CSP with frame-ancestors.
+  // Verify GET / and static assets apply strict CSP, no-cache, and no X-Frame-Options.
   const homeRes = await worker.fetch(new Request('https://example.test/'), /** @type {any} */ (mockEnv), /** @type {any} */ (mockCtx));
   assert.equal(homeRes.status, 200);
   const csp = homeRes.headers.get('content-security-policy');
   assert.equal(csp, STRICT_CSP);
   assert.ok(csp?.includes("frame-ancestors 'self' https://aifoc.us https://*.aifoc.us http://localhost:* http://127.0.0.1:*;"));
+  assert.equal(homeRes.headers.get('cache-control'), 'no-cache');
+  assert.equal(homeRes.headers.get('x-frame-options'), null);
+
+  for (const assetPath of [
+    '/index.html',
+    '/styles.css',
+    '/app.js',
+    '/lib/cell-engine.js',
+    '/lib/ai-prompt-element.js',
+    '/lib/syntax-highlight.js',
+  ]) {
+    const assetRes = await worker.fetch(
+      new Request(`https://example.test${assetPath}`),
+      /** @type {any} */ (mockEnv),
+      /** @type {any} */ (mockCtx)
+    );
+    assert.equal(assetRes.status, 200, `Expected 200 for ${assetPath}`);
+    assert.equal(assetRes.headers.get('cache-control'), 'no-cache', `Expected no-cache for ${assetPath}`);
+    assert.equal(assetRes.headers.get('x-frame-options'), null);
+    assert.equal(assetRes.headers.get('x-content-type-options'), 'nosniff');
+  }
 
   // Verify POST /api/cell-run streams valid NDJSON frames.
   const streamRes = await worker.fetch(

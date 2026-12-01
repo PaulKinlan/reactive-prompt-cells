@@ -5,6 +5,7 @@ import {
   estimateTokens,
 } from './lib/cell-engine.js';
 import { AiPromptElement } from './lib/ai-prompt-element.js';
+import { highlightElement } from './lib/syntax-highlight.js';
 
 const CELL_IDS = [
   'cell-outline',
@@ -38,7 +39,7 @@ function appendWireLog(direction, summary, detail = '') {
   const codeEl = document.getElementById('wire-log-code');
   const countEl = document.getElementById('wire-event-count');
   if (codeEl) {
-    codeEl.textContent = wireEntries.join('\n');
+    highlightElement(codeEl, wireEntries.join('\n'), 'wire');
   }
   if (countEl) {
     countEl.textContent = `${wireEntries.length} wire frames`;
@@ -446,7 +447,7 @@ function renderDomAttributeInspector() {
         `<ai-prompt id="${a.id}" watch="${a.watch}" mode="${a.mode}" policy="${a.policy}" data-state="${a['data-state']}" aria-busy="${a['aria-busy']}" data-cache="${a['data-cache']}" data-hash="${a['data-hash']}" data-listeners="${a['data-listeners']}">`
       );
     }
-    snapshotCode.textContent = lines.join('\n');
+    highlightElement(snapshotCode, lines.join('\n'), 'js');
   }
 }
 
@@ -466,7 +467,7 @@ function renderCacheInspector() {
     (e) =>
       `${e.hash} | hits=${e.hitCount} | tokens=${e.estTokens} | backend=${e.backend}\n  prompt: ${e.resolvedPrompt.replace(/\n/g, ' \\n ').slice(0, 120)}`
   );
-  codeEl.textContent = lines.join('\n');
+  highlightElement(codeEl, lines.join('\n'), 'wire');
 }
 
 function renderMinimap(snap) {
@@ -511,7 +512,7 @@ function renderTelemetry(snap) {
 function renderScrubberControls() {
   const range = /** @type {HTMLInputElement | null} */ (document.getElementById('scrubber-range'));
   const posEl = document.getElementById('scrubber-pos');
-  const detailEl = document.getElementById('scrubber-detail');
+  const detailEl = document.getElementById('scrubber-detail-code') || document.getElementById('scrubber-detail');
   const liveBtn = /** @type {HTMLButtonElement | null} */ (document.getElementById('btn-scrubber-live'));
   const total = engine.eventLog.length;
 
@@ -543,11 +544,14 @@ function renderScrubberControls() {
     const summaryCells = Object.values(evt.snapshot.cells)
       .map((c) => `  - ${c.id}: state=${c.state} mode=${c.mode} cache=${c.cacheStatus} hash=${c.outputHash || '-'}`)
       .join('\n');
-    detailEl.textContent =
+    highlightElement(
+      detailEl,
       `seq #${evt.seq} | ${evt.type} | target=${evt.cellId} (${evt.prevState} -> ${evt.nextState})\n` +
-      `detail: ${evt.detail}\n` +
-      `metrics: runs=${evt.snapshot.metrics.runnerCalls} hits=${evt.snapshot.metrics.cacheHits} aborts=${evt.snapshot.metrics.abortedRuns}\n` +
-      `cells:\n${summaryCells}`;
+        `detail: ${evt.detail}\n` +
+        `metrics: runs=${evt.snapshot.metrics.runnerCalls} hits=${evt.snapshot.metrics.cacheHits} aborts=${evt.snapshot.metrics.abortedRuns}\n` +
+        `cells:\n${summaryCells}`,
+      'wire'
+    );
   }
 
   if (timeTravelIndex !== null && evt) {
@@ -1062,6 +1066,12 @@ function wireStudioAndScrubberControls() {
 }
 
 async function init() {
+  for (const codeEl of document.querySelectorAll('code[data-lang]')) {
+    if (codeEl instanceof HTMLElement) {
+      highlightElement(codeEl);
+    }
+  }
+
   await detectBuiltInAI();
 
   const selectTab = bindTabInterface();

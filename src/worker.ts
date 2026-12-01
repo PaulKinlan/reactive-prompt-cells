@@ -253,12 +253,25 @@ export async function handleCellRun(request: Request): Promise<Response> {
   });
 }
 
-function withSecurityHeaders(response: Response): Response {
+function withSecurityHeaders(
+  response: Response,
+  isHtml: boolean,
+  noCache: boolean,
+  method = 'GET'
+): Response {
   const headers = new Headers(response.headers);
-  headers.set('Content-Security-Policy', STRICT_CSP);
+  headers.delete('X-Frame-Options');
   headers.set('X-Content-Type-Options', 'nosniff');
   headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
-  return new Response(response.body, {
+  headers.set('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  if (isHtml) {
+    headers.set('Content-Security-Policy', STRICT_CSP);
+    headers.set('Content-Type', 'text/html; charset=utf-8');
+  }
+  if (noCache) {
+    headers.set('Cache-Control', 'no-cache');
+  }
+  return new Response(method === 'HEAD' ? null : response.body, {
     status: response.status,
     statusText: response.statusText,
     headers,
@@ -289,10 +302,13 @@ export default {
       }
 
       const assetResponse = await env.ASSETS.fetch(request);
-      if (url.pathname === '/' || url.pathname === '/index.html') {
-        return withSecurityHeaders(assetResponse);
-      }
-      return assetResponse;
+      const isHtml = url.pathname === '/' || url.pathname === '/index.html';
+      const isNoCache =
+        isHtml ||
+        url.pathname === '/styles.css' ||
+        url.pathname === '/app.js' ||
+        url.pathname.startsWith('/lib/');
+      return withSecurityHeaders(assetResponse, isHtml, isNoCache, request.method);
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Internal error';
       console.error(JSON.stringify({ message: 'worker fetch failure', error: message }));
