@@ -847,6 +847,14 @@
         <p class="blueprint-intro">
           Imperative <code>computed()</code> and <code>effect()</code> closures hide prompt dependency edges inside JavaScript memory, leak event listeners across mount and unmount cycles, and re-run unbounded inference calls on every keystroke. Declarative <code>&lt;ai-prompt&gt;</code> attributes expose the DAG in DOM markup while content-addressed caching and explicit conflict states gate token spend.
         </p>
+        <div class="blueprint-files" aria-label="Real implementation source files">
+          <span class="blueprint-files-label">Real source files:</span>
+          <a class="blueprint-file-link" href="https://github.com/PaulKinlan/reactive-prompt-cells/blob/main/public/index.html" target="_blank" rel="noopener noreferrer">public/index.html</a>
+          <a class="blueprint-file-link" href="https://github.com/PaulKinlan/reactive-prompt-cells/blob/main/public/lib/ai-prompt-element.js" target="_blank" rel="noopener noreferrer">public/lib/ai-prompt-element.js</a>
+          <a class="blueprint-file-link" href="https://github.com/PaulKinlan/reactive-prompt-cells/blob/main/public/lib/cell-engine.js" target="_blank" rel="noopener noreferrer">public/lib/cell-engine.js</a>
+          <a class="blueprint-file-link" href="https://github.com/PaulKinlan/reactive-prompt-cells/blob/main/public/app.js" target="_blank" rel="noopener noreferrer">public/app.js</a>
+          <a class="blueprint-file-link" href="https://github.com/PaulKinlan/reactive-prompt-cells/blob/main/src/worker.ts" target="_blank" rel="noopener noreferrer">src/worker.ts</a>
+        </div>
       </div>
       <div class="blueprint-compare">
         <div class="blueprint-col">
@@ -884,6 +892,62 @@ await draftCell.resolveConflict("mergeCandidate", mergedText);
 // Or keepPinned / acceptCandidate with zero silent overwrites</code></pre>
         </div>
       </div>
+      <details class="blueprint-details blueprint-setup" open>
+        <summary>Complete Page Setup: Real Definition, HTML Markup &amp; Wiring</summary>
+        <p class="blueprint-setup-note">Full declarative page setup: verbatim <code>&lt;ai-prompt&gt;</code> tags in <code>public/index.html</code>, cell/pin/IVM configuration from <code>public/lib/cell-engine.js</code> and <code>public/lib/ai-prompt-element.js</code>, and <code>POST /api/cell-run</code> streaming in <code>public/app.js</code> and <code>src/worker.ts</code>.</p>
+        <pre class="code-view blueprint-code" tabindex="0"><code>&lt;!-- 1. Page HTML Setup (public/index.html) --&gt;
+&lt;input id="studio-product" value="Reactive Prompt Cells" /&gt;
+&lt;input id="studio-audience" value="Web platform engineers" /&gt;
+&lt;select id="studio-tone"&gt;&lt;option value="precise"&gt;precise&lt;/option&gt;&lt;/select&gt;
+&lt;output id="matrix"&gt;&lt;/output&gt;
+&lt;ai-prompt
+  id="cell-brief"
+  label="Executive Brief"
+  watch="#studio-product, #studio-audience, #studio-budget, #studio-tone, #matrix"
+  mode="auto"
+  policy="switch"
+  prompt="Write an Executive Launch Brief.
+Product: {{studio-product}}
+Audience: {{studio-audience}}
+Budget: {{studio-budget}}
+Tone: {{studio-tone}}
+Feature Matrix: {{matrix}}"
+&gt;&lt;/ai-prompt&gt;
+&lt;script type="module" src="/app.js"&gt;&lt;/script&gt;
+
+// 2. Cell, Pinning &amp; IVM Schema Config (public/lib/ai-prompt-element.js + public/lib/cell-engine.js)
+static observedAttributes = ['watch', 'policy', 'mode', 'debounce', 'prompt', 'model', 'system', 'frozen'];
+engine.registerCell({
+  id: 'cell-brief',
+  label: 'Executive Brief',
+  template: this.#resolvePromptTemplate(),
+  deps: ['studio-product', 'studio-audience', 'studio-budget', 'studio-tone', 'matrix'],
+  mode: 'auto',       // 'auto' | 'debounce' | 'manual' | 'frozen'
+  policy: 'switch',   // 'switch' | 'exhaust' | 'concat'
+  debounceMs: 350,
+  model: 'worker-edge',
+  pinned: false, pinnedValue: '', baseHash: '', candidateValue: '', candidateHash: '',
+});
+// Content-addressed cache key + KeyedCollectionIVM row signature:
+const hash = hashPromptConfig(resolvedPrompt, { mode: cell.mode, policy: cell.policy, model: cell.model });
+const rowHash = hashPromptConfig(`row(${orderedFields}) ctx(${orderedContext})`, { kind: 'ivm-row', collectionId: 'matrix' });
+
+// 3. Page Bootstrap &amp; /api/cell-run Edge Wiring (public/app.js + src/worker.ts)
+const cache = new PromptCache();
+const engine = new CellGraphEngine({ runner: unifiedRunner, cache });
+const collection = new KeyedCollectionIVM({ id: 'matrix', cache, rowRunner });
+engine.attachCollection(collection);
+AiPromptElement.setDefaultEngine(engine);
+for (const el of document.querySelectorAll('ai-prompt')) el.connectEngine(engine, document);
+await engine.evaluateAll();
+// unifiedRunner falls back from LanguageModel to POST /api/cell-run NDJSON with AbortSignal:
+const response = await fetch('/api/cell-run', {
+  method: 'POST', headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({ cellId: ctx.cellId, resolvedPrompt: ctx.prompt, hash: ctx.hash, mode, policy }),
+  signal: ctx.signal,
+});
+// src/worker.ts: if (url.pathname === '/api/cell-run') return await handleCellRun(request);</code></pre>
+      </details>
       <details class="blueprint-details" open>
         <summary>Core Plumbing Required Today (Browser + Edge / Protocol Contract)</summary>
         <pre class="code-view blueprint-code" tabindex="0"><code>// public/lib/ai-prompt-element.js — Lifecycle teardown aborts active runs &amp; listeners
