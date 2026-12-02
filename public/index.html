@@ -33,45 +33,42 @@
     </div>
 
     <section class="hero">
-      <p class="eyebrow">Interactive Edge &amp; Web Platform Lab</p>
+      <p class="eyebrow">Interactive Web Platform Lab</p>
       <h1>Reactive Prompt Cells</h1>
       <p class="hero-lead">
-        A declarative <code>&lt;ai-prompt&gt;</code> Custom Element workbench (with <code>ElementInternals</code> form
-        participation and <code>MutationObserver</code> surface watching) that replaces opaque imperative
-        <code>effect()</code> closures with inspectable DOM dependency attributes, strict FIFO <code>concat</code> and
-        <code>AbortController</code> <code>switch</code> policies, cycle detection, content-addressed caching, human pin
-        conflict isolation, and keyed Collection IVM.
+        Treat each AI prompt like a spreadsheet cell written directly in HTML with an <code>&lt;ai-prompt&gt;</code>
+        <a href="https://developer.mozilla.org/en-US/docs/Web/API/Web_components/Using_custom_elements" target="_blank" rel="noopener noreferrer">Custom Element</a>.
+        Dependencies stay visible in DOM DevTools, <a href="https://developer.mozilla.org/en-US/docs/Web/API/ElementInternals" target="_blank" rel="noopener noreferrer"><code>ElementInternals</code></a>
+        submits cell outputs in standard forms, <a href="https://developer.mozilla.org/en-US/docs/Web/API/MutationObserver" target="_blank" rel="noopener noreferrer"><code>MutationObserver</code></a>
+        tracks editable DOM regions, and <a href="https://developer.mozilla.org/en-US/docs/Web/API/AbortController" target="_blank" rel="noopener noreferrer"><code>AbortController</code></a>
+        cancels stale requests before they overwrite newer results.
       </p>
     </section>
 
-    <section class="why-callout" aria-label="Problem statement, hypothesis, and test procedure">
+    <section class="why-callout" aria-label="Why this matters, what it opens up, and how the tests work">
       <article class="why-callout-item">
-        <h2>Problem &amp; Hypothesis</h2>
+        <h2>Why This Matters</h2>
         <p>
-          Imperative <code>effect()</code> wiring hides dependency graphs inside closures, leaks listeners across
-          mount/unmount cycles, allows slow superseded fetches to overwrite newer DOM edits, triggers unbounded model
-          calls on every keystroke, and overwrites manual edits. Encoding prompt dependencies and gates
-          (<code>auto</code>, <code>debounce</code>, <code>manual</code>, <code>frozen</code>,
-          <code>switch</code>/<code>exhaust</code>/<code>concat</code>) as form-associated <code>&lt;ai-prompt&gt;</code>
-          Custom Elements exposes topology in DevTools, gates token spend, and isolates edits in a <code>conflict</code> state.
+          Wiring prompts inside imperative <code>effect()</code> closures hides dependency edges in JavaScript memory,
+          leaks listeners when elements unmount, fires model calls on every keystroke, lets slow out-of-order streams
+          overwrite newer edits, and silently replaces text a user edited by hand.
         </p>
       </article>
       <article class="why-callout-item">
-        <h2>Confirm / Falsify Signals</h2>
+        <h2>What This Opens Up</h2>
         <p>
-          <strong>Confirm:</strong> Detaching an <code>&lt;ai-prompt&gt;</code> aborts active fetches via
-          <code>disconnectedCallback()</code> with 0 listener leaks, identical hashes hit cache, cyclic watches surface
-          <code>data-state="error"</code> without crashing, and controlled aborts prevent stale DOM overwrites.
-          <strong>Falsify:</strong> Flat HTML attributes become unwieldy for nested schemas or deeply branching array
-          rows compared to keyed JS IVM collections.
+          HTML-native AI interfaces that avoid wasted tokens (via <code>debounce</code>, <code>manual</code>,
+          <code>frozen</code> gates, content-addressed caching, and row-by-row table updates), preserve human edits
+          through explicit conflict resolution, eliminate stream races, and submit outputs through standard
+          <code>FormData</code>.
         </p>
       </article>
       <article class="why-callout-item">
-        <h2>What To Try First</h2>
+        <h2>How The Tests Work</h2>
         <p>
-          Click <strong>Run Cache Hit Sequence</strong>, <strong>Run Pin &amp; Conflict Demo</strong>, or
-          <strong>Run Naive vs. Controlled Race</strong> below, or switch to Tab 2 to edit one row in the Feature Matrix
-          and compare keyed IVM against full-table recomputes.
+          Start with the three 1-click experiments below: revert an input to verify a 0-network cache hit, pin a manual
+          edit to trigger a side-by-side conflict banner, or run the 3-edit inverted-latency race and 20-edit
+          Abort-Storm burst in Tab 3. Switch to Tab 2 to edit one feature row without recomputing untouched rows.
         </p>
       </article>
     </section>
@@ -83,30 +80,30 @@
 
     <div id="live-demo" class="live-demo-anchor" tabindex="-1"></div>
 
-    <section class="try-guide" aria-label="Quick guided experiments">
+    <section class="try-guide" aria-label="3 things to try">
       <div class="try-guide-header">
-        <h2>Quick Guided Experiments</h2>
-        <span class="small-note">Direct actions executing against the live reactive graph and Cloudflare Worker NDJSON stream.</span>
+        <h2>3 Things To Try</h2>
+        <span class="small-note">One-click checks running against live <code>&lt;ai-prompt&gt;</code> elements and streaming Worker responses.</span>
       </div>
       <div class="try-grid">
         <article class="try-item">
           <div>
-            <h3>1. Verify Cache Hit Skips Runner</h3>
-            <p>Mutates <code>#topic</code>, waits for completion, then reverts to verify <code>data-cache="hit"</code> with 0 network calls.</p>
+            <h3>1. Undo Without Wasting Tokens (Cache Hit)</h3>
+            <p>Changes <code>#topic</code>, waits for the new output, then reverts to the original text to prove identical prompts return from cache with 0 model calls.</p>
           </div>
           <button type="button" class="btn btn-primary" id="try-cache-hit">Run Cache Hit Sequence</button>
         </article>
         <article class="try-item">
           <div>
-            <h3>2. Pin Edit &amp; Trigger Conflict</h3>
-            <p>Pins a human override on <code>#cell-outline</code>, changes upstream <code>#topic</code>, and opens the conflict banner preserving both values.</p>
+            <h3>2. Protect a Human Edit (Pin &amp; Conflict)</h3>
+            <p>Pins your manual edit on <code>#cell-outline</code>, updates upstream <code>#topic</code>, and opens a side-by-side conflict banner instead of overwriting your text.</p>
           </div>
           <button type="button" class="btn btn-warn" id="try-pin-conflict">Run Pin &amp; Conflict Demo</button>
         </article>
         <article class="try-item">
           <div>
-            <h3>3. Naive Race vs. Controlled Abort</h3>
-            <p>Switches to the Race Baseline tab and fires inverted-latency requests + an Abort-Storm burst to measure stale DOM writes avoided.</p>
+            <h3>3. Stop Slow Streams Overwriting Fast Ones</h3>
+            <p>Opens Tab 3 and fires a 3-edit inverted-latency race plus a 20-edit rapid burst (Abort-Storm) comparing uncancelled <code>fetch()</code> against <code>AbortController</code>.</p>
           </div>
           <button type="button" class="btn btn-ok" id="try-race-baseline">Run Race &amp; Abort-Storm</button>
         </article>
@@ -137,13 +134,13 @@
 
     <div class="tabs-bar" role="tablist" aria-label="Workbench Views">
       <button type="button" role="tab" class="tab-btn" id="tab-simple" aria-selected="true" aria-controls="panel-simple">
-        1. Simple Tests &amp; FormData (DOM Graph)
+        1. Cell Graph, Caching &amp; FormData
       </button>
       <button type="button" role="tab" class="tab-btn" id="tab-studio" aria-selected="false" aria-controls="panel-studio" tabindex="-1">
-        2. Launch Brief &amp; Keyed IVM Studio
+        2. Cost-Gated Studio &amp; Row-by-Row Table
       </button>
       <button type="button" role="tab" class="tab-btn" id="tab-race" aria-selected="false" aria-controls="panel-race" tabindex="-1">
-        3. DOM Signal Race &amp; Abort-Storm
+        3. Live DOM Edits, Stream Races &amp; Abort-Storm
       </button>
     </div>
 
@@ -151,10 +148,13 @@
       <form id="cell-form-demo" class="cell-form-stack">
         <div class="panel-card">
           <div class="panel-header">
-            <h2>Upstream Inputs &amp; Native <code>&lt;form&gt;</code> Participation</h2>
+            <div>
+              <h2>Upstream Inputs &amp; Native <code>&lt;form&gt;</code> Participation</h2>
+              <p class="small-note">Edit Topic or Tone to drive the two <code>&lt;ai-prompt&gt;</code> cells below, then submit the form to inspect their outputs inside standard <code>FormData</code>.</p>
+            </div>
             <div class="btn-row">
               <button type="submit" class="btn btn-primary" id="btn-inspect-formdata">Submit &amp; Inspect FormData</button>
-              <button type="button" class="btn" id="btn-try-ivm-shortcut">Jump to IVM Matrix</button>
+              <button type="button" class="btn" id="btn-try-ivm-shortcut">Jump to Row Table</button>
             </div>
           </div>
           <div class="field-grid">
@@ -176,17 +176,17 @@
 
         <div class="panel-card">
           <div class="panel-header">
-            <h2>1-Click Verification Scenarios</h2>
+            <h2>1-Click Verification Tests</h2>
             <div class="btn-row">
-              <button type="button" class="btn" id="btn-test-mutate">Mutate Upstream</button>
-              <button type="button" class="btn btn-warn" id="btn-test-conflict">Pin Cell &amp; Trigger Conflict</button>
-              <button type="button" class="btn" id="btn-test-freeze">Freeze Cell</button>
-              <button type="button" class="btn" id="btn-test-manual">Manual Gate Mode</button>
-              <button type="button" class="btn" id="btn-test-cycle">Probe Cyclic Watch</button>
-              <button type="button" class="btn btn-danger" id="btn-test-disconnect">Disconnect &amp; Verify 0 Leaks</button>
+              <button type="button" class="btn" id="btn-test-mutate">Mutate Topic (Cascade)</button>
+              <button type="button" class="btn btn-warn" id="btn-test-conflict">Pin Edit &amp; Trigger Conflict</button>
+              <button type="button" class="btn" id="btn-test-freeze">Freeze Cell (Block Updates)</button>
+              <button type="button" class="btn" id="btn-test-manual">Test Manual Gate (Wait for Click)</button>
+              <button type="button" class="btn" id="btn-test-cycle">Test Cycle Guard (A ↔ B)</button>
+              <button type="button" class="btn btn-danger" id="btn-test-disconnect">Remove Element &amp; Verify 0 Leaks</button>
             </div>
           </div>
-          <p class="small-note">Each test executes against the mounted <code>&lt;ai-prompt&gt;</code> elements and logs observed state transitions.</p>
+          <p class="small-note">Each button runs a live scenario against the mounted <code>&lt;ai-prompt&gt;</code> cells and logs the observed state changes.</p>
           <ul class="test-results-list" id="simple-test-log" aria-live="polite"></ul>
           <div id="ephemeral-host" hidden></div>
         </div>
@@ -267,8 +267,10 @@
     <section id="panel-studio" class="tab-panel" role="tabpanel" aria-labelledby="tab-studio" hidden>
       <div class="panel-card">
         <div class="panel-header">
-          <h2>Launch Brief &amp; Feature Matrix Studio — Shared Inputs</h2>
-          <span class="small-note">Edits propagate according to each deliverable cell's independent cost policy.</span>
+          <div>
+            <h2>Shared Inputs for 4 Cost-Gated Deliverables</h2>
+            <p class="small-note">Typing updates the <code>auto</code> brief immediately, waits 350ms for the <code>debounce</code> thread, flags the <code>manual</code> FAQ stale, and skips the <code>frozen</code> audit.</p>
+          </div>
         </div>
         <div class="field-grid">
           <label class="field-label" for="studio-product">
@@ -297,11 +299,11 @@
       <div class="panel-card">
         <div class="panel-header">
           <div>
-            <h3>Keyed Collection IVM — Feature Matrix</h3>
-            <p class="small-note">Editing one row recomputes only that keyed row and the incremental rollup. Unchanged sibling rows show <code>cached</code>.</p>
+            <h3>Row-by-Row Feature Matrix (Keyed IVM)</h3>
+            <p class="small-note">Editing one row recomputes only that row and the summary rollup; untouched rows stay <code>cached</code> with 0 extra calls.</p>
           </div>
           <div class="btn-row">
-            <button type="button" class="btn btn-ok" id="try-ivm-row">Edit Row 2 (IVM Demo)</button>
+            <button type="button" class="btn btn-ok" id="try-ivm-row">Edit Row 2 Only (Verify 1 Row Runs)</button>
             <button type="button" class="btn btn-primary" id="btn-add-ivm-row">+ Add Row</button>
           </div>
         </div>
@@ -537,8 +539,8 @@
       <div class="panel-card">
         <div class="panel-header">
           <div>
-            <h2>Live <code>contenteditable</code> + <code>MutationObserver</code> Signal Cell</h2>
-            <p class="small-note">Consolidated from <code>reactive-dom-signals-for-prompts</code>: editing the DOM surface directly invalidates <code>&lt;ai-prompt watch="#topic-surface"&gt;</code> via <code>MutationObserver</code>.</p>
+            <h2>Live Editable Text (<code>contenteditable</code>) + <code>MutationObserver</code></h2>
+            <p class="small-note">Typing directly into the editable box triggers <code>&lt;ai-prompt watch="#topic-surface"&gt;</code> through a browser <code>MutationObserver</code> with no manual input listeners.</p>
           </div>
         </div>
         <div class="surface-grid">
@@ -580,12 +582,12 @@
       <div class="panel-card">
         <div class="panel-header">
           <div>
-            <h2>Naive Race vs. Controlled Abort DAG Comparator</h2>
-            <p class="small-note">Compare uncancelled imperative <code>fetch()</code> calls against <code>AbortController</code> <code>switch</code> cancellation over real <code>POST /api/cell-run</code> streams.</p>
+            <h2>Uncancelled Stream Race vs. Controlled Abort (<code>AbortController</code>)</h2>
+            <p class="small-note">Tests what happens when an earlier request returns slower than a later edit: uncancelled <code>fetch()</code> lets the old response overwrite the DOM, while <code>switch</code> aborts superseded streams immediately.</p>
           </div>
           <div class="btn-row">
-            <button type="button" class="btn btn-warn" id="btn-run-race">Run Inverted-Latency Race (3 Edits)</button>
-            <button type="button" class="btn btn-danger" id="btn-run-abort-storm">Run Abort-Storm (20 Rapid Edits / 300ms)</button>
+            <button type="button" class="btn btn-warn" id="btn-run-race">Run 3-Edit Latency Race (Slow Old vs. Fast New)</button>
+            <button type="button" class="btn btn-danger" id="btn-run-abort-storm">Run 20-Edit Abort-Storm (Rapid Typing / 300ms)</button>
           </div>
         </div>
 
@@ -857,6 +859,29 @@ disconnectedCallback() {
         </div>
       </div>
     </section>
+
+    <details class="glossary-panel">
+      <summary>Key terms &amp; further reading</summary>
+      <dl class="glossary-list">
+        <dt><a href="https://developer.mozilla.org/en-US/docs/Web/API/Web_components/Using_custom_elements" target="_blank" rel="noopener noreferrer">Custom Elements &#8599;</a></dt>
+        <dd>Browser standard for defining new HTML tags like <code>&lt;ai-prompt&gt;</code> with built-in connect and disconnect lifecycle callbacks.</dd>
+
+        <dt><a href="https://developer.mozilla.org/en-US/docs/Web/API/ElementInternals" target="_blank" rel="noopener noreferrer">ElementInternals &#8599;</a></dt>
+        <dd>Web API that lets a Custom Element submit its current output inside a native HTML <code>&lt;form&gt;</code> and <code>FormData</code>.</dd>
+
+        <dt><a href="https://developer.mozilla.org/en-US/docs/Web/API/MutationObserver" target="_blank" rel="noopener noreferrer">MutationObserver &#8599;</a></dt>
+        <dd>Browser observer that fires when DOM text or attributes change, enabling prompts to watch <code>contenteditable</code> regions directly.</dd>
+
+        <dt><a href="https://developer.mozilla.org/en-US/docs/Web/API/AbortController" target="_blank" rel="noopener noreferrer">AbortController &#8599;</a></dt>
+        <dd>Standard browser cancellation signal used here to stop superseded streaming fetches before stale text reaches the DOM.</dd>
+
+        <dt><a href="https://en.wikipedia.org/wiki/Content-addressable_storage" target="_blank" rel="noopener noreferrer">Content-Addressed Caching &#8599;</a></dt>
+        <dd>Storing outputs by a hash of the resolved prompt and config so reverting an input returns the cached result with zero model calls.</dd>
+
+        <dt><a href="https://en.wikipedia.org/wiki/Materialized_view" target="_blank" rel="noopener noreferrer">Keyed Incremental View Maintenance (IVM) &#8599;</a></dt>
+        <dd>Updating only the specific keyed rows whose inputs changed instead of re-running prompts for every row in a table.</dd>
+      </dl>
+    </details>
   </main>
 
   <template id="cell-card-template">
