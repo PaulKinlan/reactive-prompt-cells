@@ -37,12 +37,12 @@ function extractField(text: string, label: string): string {
 function buildDeterministicOutput(body: CellRunRequestBody, resolvedPrompt: string): string {
   const cellId = String(body.cellId || 'cell');
   const ctx = body.context || {};
-  const topic = ctx.topic || extractField(resolvedPrompt, 'Topic') || 'declarative prompt cells';
-  const tone = ctx.tone || extractField(resolvedPrompt, 'Tone') || 'concise technical';
-  const product = ctx.product || extractField(resolvedPrompt, 'Product') || 'Reactive Prompt Cells';
-  const audience = ctx.audience || extractField(resolvedPrompt, 'Audience') || 'Web platform engineers';
-  const budget = ctx.budget || extractField(resolvedPrompt, 'Budget') || '$0.02/session';
-  const matrix = ctx.matrix || extractField(resolvedPrompt, 'Feature Matrix') || '';
+  const topic = extractField(resolvedPrompt, 'Topic') || ctx.topic || 'declarative prompt cells';
+  const tone = extractField(resolvedPrompt, 'Tone') || ctx.tone || 'concise technical';
+  const product = extractField(resolvedPrompt, 'Product') || ctx.product || 'Reactive Prompt Cells';
+  const audience = extractField(resolvedPrompt, 'Audience') || ctx.audience || 'Web platform engineers';
+  const budget = extractField(resolvedPrompt, 'Budget') || ctx.budget || '$0.02/session';
+  const matrix = extractField(resolvedPrompt, 'Feature Matrix') || ctx.matrix || '';
 
   if (cellId === 'cell-outline') {
     return [
@@ -96,6 +96,20 @@ function buildDeterministicOutput(body: CellRunRequestBody, resolvedPrompt: stri
       `- Output isolation: Client writes only to textContent (zero innerHTML).`,
       `- Matrix rows audited: ${matrix ? matrix.split('\n').length : 0} feature row(s).`,
     ].join('\n');
+  }
+
+  if (cellId === 'cell-surface-summary') {
+    const surface = extractField(resolvedPrompt, 'Surface') || topic;
+    return [
+      `Surface Signal [${tone}]: ${surface}`,
+      `- MutationObserver -> <ai-prompt watch="#topic-surface"> invalidated & streamed via AbortController.`,
+    ].join('\n');
+  }
+
+  if (cellId === 'race-naive' || cellId === 'race-controlled') {
+    const rev = extractField(resolvedPrompt, 'Revision') || 'rev-0';
+    const surface = extractField(resolvedPrompt, 'Surface') || topic;
+    return `[${rev}] ${surface} (tone=${tone}, path=${cellId})`;
   }
 
   if (cellId.startsWith('row-')) {

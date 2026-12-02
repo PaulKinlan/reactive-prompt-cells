@@ -57,6 +57,7 @@ export interface CellSnapshot {
   runCount: number;
   error: string;
   isBusy: boolean;
+  queuedCount: number;
 }
 
 export interface RowState {
@@ -92,6 +93,8 @@ export interface GraphSnapshot {
     totalEstTokens: number;
   };
   cacheSize: number;
+  hasCycle: boolean;
+  cycles: string[][];
 }
 
 export interface GraphEvent {
@@ -123,6 +126,40 @@ export function hashPromptConfig(resolvedPrompt: string, config?: Record<string,
 export function estimateTokens(text: string): number;
 export function resolvePromptTemplate(template: string, values: Record<string, string>): string;
 export function mergePinnedAndCandidate(pinnedValue: string, candidateValue: string): string;
+export function runRaceBaselineComparator(options: {
+  revisions: Array<{ rev: number; text: string; delayMs: number }>;
+  dispatchSpacingMs?: number;
+  onProgress?: (event: {
+    side: 'naive' | 'controlled';
+    kind: 'start' | 'write' | 'stale-write' | 'abort';
+    rev: number;
+    text?: string;
+  }) => void;
+  executeStep: (ctx: {
+    side: 'naive' | 'controlled';
+    rev: number;
+    text: string;
+    delayMs: number;
+    signal?: AbortSignal;
+  }) => Promise<string>;
+}): Promise<{
+  naive: {
+    finalText: string;
+    finalRev: number;
+    requestsStarted: number;
+    staleWrites: number;
+    timeline: Array<{ rev: number; kind: 'write' | 'stale-write'; text: string }>;
+  };
+  controlled: {
+    finalText: string;
+    finalRev: number;
+    requestsStarted: number;
+    abortsIssued: number;
+    staleWrites: number;
+    staleWritesAvoided: number;
+    timeline: Array<{ rev: number; kind: 'write' | 'abort'; text: string }>;
+  };
+}>;
 
 export class PromptCache {
   store: Map<string, CacheEntry>;
@@ -184,6 +221,8 @@ export class CellGraphEngine {
   unregisterCell(cellId: string): boolean;
   getCell(cellId: string): CellSnapshot | null;
   setInput(inputId: string, value: string): Promise<void>;
+  inputs: Map<string, string>;
+  detectCycles(): { hasCycle: boolean; cycles: string[][]; cyclicCellIds: string[] };
   evaluateAll(): Promise<void>;
   setCellMode(cellId: string, mode: ExecutionMode): Promise<void>;
   setFrozen(cellId: string, frozen?: boolean): Promise<void>;

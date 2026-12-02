@@ -54,6 +54,7 @@ export async function sha256Hex(input) {
  * @returns {string}
  */
 export function canonicalizeConfig(config = {}) {
+  /** @type {Record<string, unknown>} */
   const sorted = {};
   const keys = Object.keys(config).sort();
   for (const key of keys) {
@@ -212,7 +213,7 @@ export class KeyedCollectionIVM {
       totalEstTokens: 0,
       summaryText: '',
       rollupHash: '',
-      lastChangedRowId: null,
+      lastChangedRowId: /** @type {string | null} */ (null),
     };
     this.seqCounter = 0;
   }
@@ -292,7 +293,7 @@ export class KeyedCollectionIVM {
       hash: '',
       output: '',
       estTokens: 0,
-      status: /** @type {const} */ ('pending'),
+      status: /** @type {'idle' | 'pending' | 'recomputed' | 'cached' | 'error'} */ ('pending'),
       computeCount: 0,
     };
     this.rows.push(newRow);
@@ -436,6 +437,137 @@ export class KeyedCollectionIVM {
 }
 
 /**
+ * Run a side-by-side Naive-Race (uncancelled) vs Controlled-Abort (`switch`) comparison.
+ * Proves stale DOM overwrites under inverted latency or rapid abort-storm bursts.
+ * @param {{
+ *   revisions: Array<{ rev: number, text: string, delayMs: number }>,
+ *   dispatchSpacingMs?: number,
+ *   onProgress?: (event: { side: 'naive' | 'controlled', kind: 'start' | 'write' | 'stale-write' | 'abort', rev: number, text?: string }) => void,
+ *   executeStep: (ctx: { side: 'naive' | 'controlled', rev: number, text: string, delayMs: number, signal?: AbortSignal }) => Promise<string>
+ * }} options
+ */
+export async function runRaceBaselineComparator(options) {
+  const revisions = options.revisions || [];
+  const spacingMs = Math.max(0, Number(options.dispatchSpacingMs ?? 12));
+  const onProgress = options.onProgress;
+  const executeStep = options.executeStep;
+
+  const wait = (ms) => (ms > 0 ? new Promise((r) => setTimeout(r, ms)) : Promise.resolve());
+
+  // 1. Naive uncancelled path
+  const naivePromise = (async () => {
+    let finalText = '';
+    let finalRev = 0;
+    let highestWrittenRev = 0;
+    let requestsStarted = 0;
+    let staleWrites = 0;
+    /** @type {Array<{ rev: number, kind: 'write' | 'stale-write', text: string }>} */
+    const timeline = [];
+    /** @type {Array<Promise<void>>} */
+    const tasks = [];
+
+    for (let i = 0; i < revisions.length; i++) {
+      const item = revisions[i];
+      if (i > 0) await wait(spacingMs);
+      requestsStarted += 1;
+      onProgress?.({ side: 'naive', kind: 'start', rev: item.rev, text: item.text });
+      const task = executeStep({
+        side: 'naive',
+        rev: item.rev,
+        text: item.text,
+        delayMs: item.delayMs,
+      }).then((output) => {
+        const isStale = item.rev < highestWrittenRev;
+        if (isStale) {
+          staleWrites += 1;
+        } else {
+          highestWrittenRev = item.rev;
+        }
+        finalText = output;
+        finalRev = item.rev;
+        const kind = isStale ? 'stale-write' : 'write';
+        timeline.push({ rev: item.rev, kind, text: output });
+        onProgress?.({ side: 'naive', kind, rev: item.rev, text: output });
+      });
+      tasks.push(task);
+    }
+
+    await Promise.all(tasks);
+    return { finalText, finalRev, requestsStarted, staleWrites, timeline };
+  })();
+
+  // 2. Controlled AbortController (switch) path
+  const controlledPromise = (async () => {
+    let finalText = '';
+    let finalRev = 0;
+    let highestWrittenRev = 0;
+    let requestsStarted = 0;
+    let abortsIssued = 0;
+    let staleWrites = 0;
+    /** @type {AbortController | null} */
+    let activeController = null;
+    /** @type {Array<{ rev: number, kind: 'write' | 'abort', text: string }>} */
+    const timeline = [];
+    /** @type {Array<Promise<void>>} */
+    const tasks = [];
+
+    for (let i = 0; i < revisions.length; i++) {
+      const item = revisions[i];
+      if (i > 0) await wait(spacingMs);
+      if (activeController && !activeController.signal.aborted) {
+        activeController.abort('superseded');
+        abortsIssued += 1;
+      }
+      const controller = new AbortController();
+      activeController = controller;
+      requestsStarted += 1;
+      onProgress?.({ side: 'controlled', kind: 'start', rev: item.rev, text: item.text });
+
+      const task = executeStep({
+        side: 'controlled',
+        rev: item.rev,
+        text: item.text,
+        delayMs: item.delayMs,
+        signal: controller.signal,
+      })
+        .then((output) => {
+          if (controller.signal.aborted) {
+            timeline.push({ rev: item.rev, kind: 'abort', text: '' });
+            onProgress?.({ side: 'controlled', kind: 'abort', rev: item.rev });
+            return;
+          }
+          if (item.rev < highestWrittenRev) {
+            staleWrites += 1;
+          } else {
+            highestWrittenRev = item.rev;
+          }
+          finalText = output;
+          finalRev = item.rev;
+          timeline.push({ rev: item.rev, kind: 'write', text: output });
+          onProgress?.({ side: 'controlled', kind: 'write', rev: item.rev, text: output });
+        })
+        .catch(() => {
+          timeline.push({ rev: item.rev, kind: 'abort', text: '' });
+          onProgress?.({ side: 'controlled', kind: 'abort', rev: item.rev });
+        });
+      tasks.push(task);
+    }
+
+    await Promise.all(tasks);
+    return { finalText, finalRev, requestsStarted, abortsIssued, staleWrites, timeline };
+  })();
+
+  const [naive, controlled] = await Promise.all([naivePromise, controlledPromise]);
+  return {
+    naive,
+    controlled: {
+      ...controlled,
+      staleWritesAvoided: Math.max(0, naive.staleWrites - controlled.staleWrites),
+    },
+  };
+}
+
+/**
  * Reactive Prompt Cell Graph Engine.
  * Orchestrates declarative dependencies, content-addressed cache hits,
  * execution policies (`auto`, `debounce`, `manual`, `frozen`),
@@ -539,6 +671,7 @@ export class CellGraphEngine {
       if (def.mode && def.mode !== existing.mode) {
         this.setCellMode(def.id, def.mode);
       }
+      this.#checkAndMarkCycles();
       return existing;
     }
 
@@ -578,13 +711,14 @@ export class CellGraphEngine {
       blockedInvalidations: 0,
       runCount: 0,
       error: '',
-      activeRun: null,
-      queuedRun: null,
-      debounceTimer: null,
+      activeRun: /** @type {{ abortController: AbortController, runId: string, promise: Promise<unknown> } | null} */ (null),
+      queuedRuns: /** @type {Array<{ resolved: { prompt: string, hash: string }, options: { forConflictCandidate?: boolean, force?: boolean, skipPropagate?: boolean } }>} */ ([]),
+      debounceTimer: /** @type {ReturnType<typeof setTimeout> | null} */ (null),
     };
 
     this.cells.set(def.id, cell);
     this.#recordEvent('cell-registered', def.id, 'idle', cell.state, '', 0, `Registered cell (${cell.mode}/${cell.policy})`);
+    this.#checkAndMarkCycles();
     return cell;
   }
 
@@ -603,9 +737,10 @@ export class CellGraphEngine {
       cell.activeRun.abortController.abort('unregistered');
       cell.activeRun = null;
     }
-    cell.queuedRun = null;
+    cell.queuedRuns.length = 0;
     this.cells.delete(cellId);
     this.#recordEvent('cell-unregistered', cellId, cell.state, 'idle', '', 0, 'Unregistered cell and cleaned up timers/runs');
+    this.#checkAndMarkCycles();
     return true;
   }
 
@@ -636,11 +771,75 @@ export class CellGraphEngine {
   }
 
   /**
+   * Detect any cyclic watch dependencies across registered cells.
+   * @returns {{ hasCycle: boolean, cycles: string[][], cyclicCellIds: string[] }}
+   */
+  detectCycles() {
+    /** @type {Set<string>} */
+    const visited = new Set();
+    /** @type {string[]} */
+    const stack = [];
+    /** @type {Set<string>} */
+    const stackSet = new Set();
+    /** @type {string[][]} */
+    const cycles = [];
+    /** @type {Set<string>} */
+    const cyclicCellIds = new Set();
+    /** @type {Set<string>} */
+    const seenSignatures = new Set();
+
+    /** @param {string} id */
+    const dfs = (id) => {
+      const cell = this.cells.get(id);
+      if (!cell) return;
+      visited.add(id);
+      stack.push(id);
+      stackSet.add(id);
+
+      for (const dep of cell.deps) {
+        if (!this.cells.has(dep)) continue;
+        if (stackSet.has(dep)) {
+          const startIdx = stack.indexOf(dep);
+          const cyclePath = [...stack.slice(startIdx), dep];
+          const canonical = [...cyclePath.slice(0, -1)].sort().join('|');
+          if (!seenSignatures.has(canonical)) {
+            seenSignatures.add(canonical);
+            cycles.push(cyclePath);
+          }
+          for (const node of cyclePath) {
+            cyclicCellIds.add(node);
+          }
+        } else if (!visited.has(dep)) {
+          dfs(dep);
+        }
+      }
+
+      stack.pop();
+      stackSet.delete(id);
+    };
+
+    for (const id of this.cells.keys()) {
+      if (!visited.has(id)) {
+        dfs(id);
+      }
+    }
+
+    return {
+      hasCycle: cycles.length > 0,
+      cycles,
+      cyclicCellIds: Array.from(cyclicCellIds),
+    };
+  }
+
+  /**
    * Evaluate all registered cells in topological order.
    */
   async evaluateAll() {
+    const cycleInfo = this.#checkAndMarkCycles();
+    const cyclicSet = new Set(cycleInfo.cyclicCellIds);
     const ordered = this.#topologicalOrder();
     for (const cellId of ordered) {
+      if (cyclicSet.has(cellId)) continue;
       await this.#evaluateCell(cellId, { triggerSource: 'init', skipPropagate: true });
     }
     await this.whenIdle();
@@ -669,7 +868,7 @@ export class CellGraphEngine {
         this.metrics.abortedRuns += 1;
         cell.activeRun = null;
       }
-      cell.queuedRun = null;
+      cell.queuedRuns.length = 0;
       cell.mode = 'frozen';
       cell.frozen = true;
       cell.state = 'frozen';
@@ -745,6 +944,7 @@ export class CellGraphEngine {
       this.metrics.abortedRuns += 1;
       cell.activeRun = null;
     }
+    cell.queuedRuns.length = 0;
     const prevState = cell.state;
     const resolved = this.#resolveCellPrompt(cell);
     cell.pinned = true;
@@ -858,6 +1058,10 @@ export class CellGraphEngine {
   async runCell(cellId, options = {}) {
     const cell = this.cells.get(cellId);
     if (!cell) throw new Error(`Unknown cell: ${cellId}`);
+    const cycleInfo = this.#checkAndMarkCycles();
+    if (cycleInfo.cyclicCellIds.includes(cellId)) {
+      return { status: 'error', error: cell.error || 'Cyclic watch dependency detected' };
+    }
     if (cell.frozen || cell.mode === 'frozen') {
       this.metrics.frozenBlocks += 1;
       cell.blockedInvalidations += 1;
@@ -890,7 +1094,7 @@ export class CellGraphEngine {
     if (!cell || !cell.activeRun) return false;
     cell.activeRun.abortController.abort(reason);
     cell.activeRun = null;
-    cell.queuedRun = null;
+    cell.queuedRuns.length = 0;
     this.metrics.abortedRuns += 1;
     if (!cell.frozen && !cell.pinned) {
       cell.state = 'stale';
@@ -934,12 +1138,15 @@ export class CellGraphEngine {
     for (const [id, cell] of this.cells.entries()) {
       cells[id] = this.#serializeCell(cell);
     }
+    const cycleInfo = this.detectCycles();
     return {
       inputs,
       cells,
       collection: this.collection ? this.collection.snapshot() : null,
       metrics: { ...this.metrics },
       cacheSize: this.cache.store.size,
+      hasCycle: cycleInfo.hasCycle,
+      cycles: cycleInfo.cycles,
     };
   }
 
@@ -947,10 +1154,13 @@ export class CellGraphEngine {
    * @param {string} sourceId
    */
   async #propagateFrom(sourceId) {
+    const cycleInfo = this.#checkAndMarkCycles();
+    const cyclicSet = new Set(cycleInfo.cyclicCellIds);
     const order = this.#topologicalOrder();
     const affected = new Set([sourceId]);
 
     for (const cellId of order) {
+      if (cyclicSet.has(cellId)) continue;
       const cell = this.cells.get(cellId);
       if (!cell) continue;
       const watchesAffected = cell.deps.some((depId) => affected.has(depId));
@@ -1129,9 +1339,17 @@ export class CellGraphEngine {
         return { status: 'dropped' };
       }
       if (cell.policy === 'concat') {
-        cell.queuedRun = { resolved, options };
-        this.#recordEvent('concat-queued', cell.id, cell.state, cell.state, resolved.hash, 0, 'Queued trigger under concat policy');
-        return { status: 'queued' };
+        cell.queuedRuns.push({ resolved, options });
+        this.#recordEvent(
+          'concat-queued',
+          cell.id,
+          cell.state,
+          cell.state,
+          resolved.hash,
+          0,
+          `Queued trigger #${cell.queuedRuns.length} under FIFO concat policy`
+        );
+        return { status: 'queued', queueLength: cell.queuedRuns.length };
       }
       // policy === 'switch'
       cell.activeRun.abortController.abort('superseded');
@@ -1237,11 +1455,11 @@ export class CellGraphEngine {
         if (cell.activeRun && cell.activeRun.runId === runId) {
           cell.activeRun = null;
         }
-        if (cell.queuedRun && !cell.frozen && this.cells.has(cell.id)) {
-          const next = cell.queuedRun;
-          cell.queuedRun = null;
-          const latestResolved = this.#resolveCellPrompt(cell);
-          void this.#executeCell(cell, latestResolved, next.options);
+        if (cell.queuedRuns.length > 0 && !cell.frozen && this.cells.has(cell.id)) {
+          const next = cell.queuedRuns.shift();
+          if (next) {
+            void this.#executeCell(cell, next.resolved, next.options);
+          }
         }
       }
     })();
@@ -1277,6 +1495,43 @@ export class CellGraphEngine {
       systemPrompt: cell.systemPrompt,
     });
     return { prompt, hash };
+  }
+
+  /**
+   * Mark any cells participating in a cycle with state='error' and clear stale cycle errors when resolved.
+   * @returns {{ hasCycle: boolean, cycles: string[][], cyclicCellIds: string[] }}
+   */
+  #checkAndMarkCycles() {
+    const info = this.detectCycles();
+    const cyclicSet = new Set(info.cyclicCellIds);
+
+    for (const [id, cell] of this.cells.entries()) {
+      if (cyclicSet.has(id)) {
+        const matchingCycle = info.cycles.find((c) => c.includes(id)) || [id];
+        const msg = `Cyclic watch dependency detected: ${matchingCycle.join(' -> ')}`;
+        const alreadyMarked = cell.state === 'error' && cell.error === msg;
+        if (cell.debounceTimer !== null) {
+          clearTimeout(cell.debounceTimer);
+          cell.debounceTimer = null;
+        }
+        if (cell.activeRun) {
+          cell.activeRun.abortController.abort('cycle-detected');
+          cell.activeRun = null;
+        }
+        cell.queuedRuns.length = 0;
+        const prevState = cell.state;
+        cell.state = 'error';
+        cell.error = msg;
+        if (!alreadyMarked) {
+          this.#recordEvent('cycle-detected', id, prevState, 'error', '', 0, msg);
+        }
+      } else if (cell.state === 'error' && cell.error.startsWith('Cyclic watch dependency detected:')) {
+        cell.error = '';
+        cell.state = cell.frozen ? 'frozen' : cell.pinned ? 'pinned' : cell.output ? 'ready' : 'idle';
+      }
+    }
+
+    return info;
   }
 
   /**
@@ -1348,6 +1603,7 @@ export class CellGraphEngine {
       runCount: cell.runCount,
       error: cell.error,
       isBusy: Boolean(cell.activeRun),
+      queuedCount: cell.queuedRuns.length,
     };
   }
 

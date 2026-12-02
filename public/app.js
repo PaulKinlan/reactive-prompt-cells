@@ -3,6 +3,7 @@ import {
   KeyedCollectionIVM,
   PromptCache,
   estimateTokens,
+  runRaceBaselineComparator,
 } from './lib/cell-engine.js';
 import { AiPromptElement } from './lib/ai-prompt-element.js';
 import { highlightElement } from './lib/syntax-highlight.js';
@@ -14,8 +15,19 @@ const CELL_IDS = [
   'cell-social',
   'cell-faq',
   'cell-audit',
+  'cell-surface-summary',
 ];
 
+const SIMPLE_CELL_IDS = new Set([
+  'cell-outline',
+  'cell-draft',
+  'cell-surface-summary',
+  'ephemeral-probe',
+  'race-naive',
+  'race-controlled',
+]);
+
+/** @type {string[]} */
 const wireEntries = [];
 const MAX_WIRE_ENTRIES = 60;
 
@@ -26,9 +38,53 @@ const runtimeState = {
   lastActiveSignal: null,
 };
 
+/** @type {number | null} */
 let timeTravelIndex = null;
 let rowIdCounter = 4;
 
+function initEmbedModeAndHeightBridge() {
+  const params = new URLSearchParams(window.location.search);
+  const isEmbedded = params.get('embed') === '1' || window.self !== window.top;
+  if (isEmbedded) {
+    document.documentElement.dataset.embed = '1';
+  }
+
+  if (window.parent && window.parent !== window) {
+    let rafId = 0;
+    let lastSentHeight = 0;
+
+    const emitHeight = () => {
+      rafId = 0;
+      const height = Math.ceil(document.documentElement.scrollHeight);
+      if (height > 0 && height !== lastSentHeight) {
+        lastSentHeight = height;
+        window.parent.postMessage({ type: 'aifocus:lab-height', height }, '*');
+      }
+    };
+
+    const scheduleEmit = () => {
+      if (rafId) return;
+      rafId = window.requestAnimationFrame(emitHeight);
+    };
+
+    if (typeof ResizeObserver === 'function') {
+      const ro = new ResizeObserver(scheduleEmit);
+      ro.observe(document.documentElement);
+      if (document.body) ro.observe(document.body);
+    }
+    window.addEventListener('resize', scheduleEmit, { passive: true });
+    window.addEventListener('load', scheduleEmit, { passive: true });
+    scheduleEmit();
+  }
+}
+
+initEmbedModeAndHeightBridge();
+
+/**
+ * @param {string} direction
+ * @param {string} summary
+ * @param {string} [detail]
+ */
 function appendWireLog(direction, summary, detail = '') {
   const ts = new Date().toISOString().split('T')[1].replace('Z', '');
   const line = detail ? `[${ts}] ${direction} ${summary}\n  ${detail}` : `[${ts}] ${direction} ${summary}`;
@@ -54,10 +110,19 @@ function readSharedStudioContext() {
   return { product, audience, budget, tone };
 }
 
-function readAllInputsContext() {
+/**
+ * Scope context payload per tab/cell so Tab 2 #studio-tone never overwrites Tab 1 #tone.
+ * @param {string} cellId
+ * @returns {Record<string, string>}
+ */
+function readContextForCell(cellId) {
+  if (SIMPLE_CELL_IDS.has(cellId)) {
+    return {
+      topic: /** @type {HTMLInputElement | null} */ (document.getElementById('topic'))?.value || '',
+      tone: /** @type {HTMLSelectElement | null} */ (document.getElementById('tone'))?.value || '',
+    };
+  }
   return {
-    topic: /** @type {HTMLInputElement | null} */ (document.getElementById('topic'))?.value || '',
-    tone: /** @type {HTMLSelectElement | null} */ (document.getElementById('tone'))?.value || '',
     ...readSharedStudioContext(),
     matrix: engine.inputs.get('matrix') || '',
   };
@@ -96,6 +161,9 @@ async function detectBuiltInAI() {
   }
 }
 
+/**
+ * @param {{ cellId: string, prompt: string, hash: string, signal: AbortSignal, onChunk: (chunk: string, isCumulative?: boolean) => void }} ctx
+ */
 async function runWithBuiltInAI(ctx) {
   const lm = /** @type {any} */ (globalThis).LanguageModel;
   if (!lm || typeof lm.create !== 'function') {
@@ -114,9 +182,10 @@ async function runWithBuiltInAI(ctx) {
         content: 'Respond concisely in plain technical text without markdown wrappers.',
       },
     ],
+    /** @param {EventTarget} monitorTarget */
     monitor(monitorTarget) {
       monitorTarget.addEventListener('downloadprogress', (event) => {
-        const pct = Math.round((event.loaded || 0) * 100);
+        const pct = Math.round((/** @type {any} */ (event).loaded || 0) * 100);
         appendWireLog('BROWSER-AI', `Model download ${pct}%`);
       });
     },
@@ -144,6 +213,10 @@ async function runWithBuiltInAI(ctx) {
   }
 }
 
+/**
+ * @param {{ cellId: string, prompt: string, hash: string, cell?: { mode?: string, policy?: string }, signal?: AbortSignal, onChunk: (chunk: string, isCumulative?: boolean) => void }} ctx
+ * @param {{ delayMs?: number, context?: Record<string, string> }} [extra]
+ */
 async function runWithWorkerNdjson(ctx, extra = {}) {
   const payload = {
     cellId: ctx.cellId,
@@ -154,7 +227,7 @@ async function runWithWorkerNdjson(ctx, extra = {}) {
     policy: ctx.cell?.policy || 'switch',
     delayMs: typeof extra.delayMs === 'number' ? extra.delayMs : 18,
     context: {
-      ...readAllInputsContext(),
+      ...readContextForCell(ctx.cellId),
       ...(extra.context || {}),
     },
   };
@@ -189,7 +262,7 @@ async function runWithWorkerNdjson(ctx, extra = {}) {
 
   try {
     while (true) {
-      if (ctx.signal.aborted) {
+      if (ctx.signal?.aborted) {
         await reader.cancel('aborted').catch(() => {});
         throw new DOMException('Aborted', 'AbortError');
       }
@@ -221,8 +294,8 @@ async function runWithWorkerNdjson(ctx, extra = {}) {
       }
     }
   } catch (err) {
-    if (ctx.signal.aborted || (err && typeof err === 'object' && 'name' in err && err.name === 'AbortError')) {
-      appendWireLog('ABORT', `AbortSignal aborted #${ctx.cellId}`, `reason=${String(ctx.signal.reason || 'cancelled')}`);
+    if (ctx.signal?.aborted || (err && typeof err === 'object' && 'name' in err && err.name === 'AbortError')) {
+      appendWireLog('ABORT', `AbortSignal aborted #${ctx.cellId}`, `reason=${String(ctx.signal?.reason || 'cancelled')}`);
     }
     throw err;
   }
@@ -234,6 +307,9 @@ async function runWithWorkerNdjson(ctx, extra = {}) {
   };
 }
 
+/**
+ * @param {{ cellId: string, prompt: string, hash: string, cell: any, signal: AbortSignal, onChunk: (chunk: string, isCumulative?: boolean) => void }} ctx
+ */
 async function unifiedRunner(ctx) {
   runtimeState.lastActiveSignal = ctx.signal;
   const preferBuiltIn =
@@ -290,8 +366,116 @@ const collection = new KeyedCollectionIVM({
 engine.attachCollection(collection);
 AiPromptElement.setDefaultEngine(engine);
 
+function hydrateCellCards() {
+  const tpl = /** @type {HTMLTemplateElement | null} */ (document.getElementById('cell-card-template'));
+  if (!tpl) return;
+
+  const cards = Array.from(document.querySelectorAll('[data-cell-card]'));
+  for (const card of cards) {
+    const cellId = card.getAttribute('data-cell-id');
+    if (!cellId) continue;
+    const promptEl = card.querySelector('ai-prompt');
+    if (!promptEl) continue;
+
+    const title = card.getAttribute('data-cell-title') || cellId;
+    const watch = card.getAttribute('data-cell-watch') || '';
+    const pinLabel = card.getAttribute('data-pin-label') || 'Manual Edit';
+    const conflictTitle = card.getAttribute('data-conflict-title') || `Conflict detected on ${title}`;
+    const hasFreeze = card.getAttribute('data-has-freeze') === 'true';
+
+    const frag = /** @type {DocumentFragment} */ (tpl.content.cloneNode(true));
+    const head = frag.querySelector('.cell-card-head');
+    const pinEditor = frag.querySelector('[data-slot="pin-editor"]');
+    const conflictBox = frag.querySelector('[data-slot="conflict-box"]');
+
+    const titleEl = frag.querySelector('[data-slot="title"]');
+    if (titleEl) titleEl.textContent = title;
+    const watchEl = frag.querySelector('[data-slot="watch"]');
+    if (watchEl) watchEl.textContent = watch;
+    const watchWrap = frag.querySelector('[data-slot="watch-wrap"]');
+    if (watchWrap instanceof HTMLElement && !watch) watchWrap.hidden = true;
+
+    const stateBadge = frag.querySelector('[data-slot="state-badge"]');
+    if (stateBadge) {
+      stateBadge.id = `badge-${cellId}-state`;
+      const initMode = promptEl.getAttribute('mode') === 'frozen' ? 'frozen' : 'idle';
+      stateBadge.setAttribute('data-state', initMode);
+      stateBadge.textContent = initMode;
+    }
+
+    const cacheBadge = frag.querySelector('[data-slot="cache-badge"]');
+    if (cacheBadge) cacheBadge.id = `badge-${cellId}-cache`;
+
+    const tokBadge = frag.querySelector('[data-slot="tokens-badge"]');
+    if (tokBadge) tokBadge.id = `badge-${cellId}-tokens`;
+
+    const freezeBtn = frag.querySelector('[data-slot="freeze-btn"]');
+    if (freezeBtn instanceof HTMLButtonElement) {
+      freezeBtn.id = `btn-toggle-freeze-${cellId.replace(/^cell-/, '')}`;
+      freezeBtn.hidden = !hasFreeze;
+    }
+
+    const modeSel = /** @type {HTMLSelectElement | null} */ (frag.querySelector('[data-slot="mode-select"]'));
+    if (modeSel) {
+      modeSel.id = `ctrl-${cellId}-mode`;
+      modeSel.setAttribute('aria-label', `Execution mode for ${title}`);
+      const initMode = promptEl.getAttribute('mode') || 'auto';
+      modeSel.value = initMode;
+    }
+
+    const policySel = /** @type {HTMLSelectElement | null} */ (frag.querySelector('[data-slot="policy-select"]'));
+    if (policySel) {
+      policySel.id = `ctrl-${cellId}-policy`;
+      policySel.setAttribute('aria-label', `Concurrency policy for ${title}`);
+      const initPolicy = promptEl.getAttribute('policy') || 'switch';
+      policySel.value = initPolicy;
+    }
+
+    const runBtn = frag.querySelector('[data-slot="run-btn"]');
+    if (runBtn) runBtn.id = `btn-run-${cellId}`;
+
+    const pinBtn = frag.querySelector('[data-slot="pin-btn"]');
+    if (pinBtn) pinBtn.id = `btn-pin-${cellId}`;
+
+    if (pinEditor) {
+      pinEditor.id = `pin-editor-${cellId}`;
+      const labelEl = pinEditor.querySelector('[data-slot="pin-label"]');
+      const labelTxt = pinEditor.querySelector('[data-slot="pin-label-text"]');
+      const inputEl = pinEditor.querySelector('[data-slot="pin-input"]');
+      const saveBtn = pinEditor.querySelector('[data-slot="save-pin-btn"]');
+      const cancelBtn = pinEditor.querySelector('[data-slot="cancel-pin-btn"]');
+      if (labelEl) labelEl.setAttribute('for', `pin-input-${cellId}`);
+      if (labelTxt) labelTxt.textContent = pinLabel;
+      if (inputEl) inputEl.id = `pin-input-${cellId}`;
+      if (saveBtn) saveBtn.id = `btn-save-pin-${cellId}`;
+      if (cancelBtn) cancelBtn.id = `btn-cancel-pin-${cellId}`;
+    }
+
+    if (conflictBox) {
+      conflictBox.id = `conflict-${cellId}`;
+      const cTitle = conflictBox.querySelector('[data-slot="conflict-title"]');
+      const cPinned = conflictBox.querySelector('[data-slot="conflict-pinned"]');
+      const cCand = conflictBox.querySelector('[data-slot="conflict-cand"]');
+      const keepBtn = conflictBox.querySelector('[data-slot="keep-btn"]');
+      const acceptBtn = conflictBox.querySelector('[data-slot="accept-btn"]');
+      const mergeBtn = conflictBox.querySelector('[data-slot="merge-btn"]');
+      if (cTitle) cTitle.textContent = conflictTitle;
+      if (cPinned) cPinned.id = `conflict-pinned-${cellId}`;
+      if (cCand) cCand.id = `conflict-cand-${cellId}`;
+      if (keepBtn) keepBtn.id = `btn-keep-${cellId}`;
+      if (acceptBtn) acceptBtn.id = `btn-accept-${cellId}`;
+      if (mergeBtn) mergeBtn.id = `btn-merge-${cellId}`;
+    }
+
+    if (head) card.insertBefore(head, promptEl);
+    if (pinEditor) card.appendChild(pinEditor);
+    if (conflictBox) card.appendChild(conflictBox);
+  }
+}
+
 function bindTabInterface() {
   const tabs = /** @type {HTMLButtonElement[]} */ (Array.from(document.querySelectorAll('[role="tab"]')));
+  /** @param {HTMLButtonElement} targetTab */
   const selectTab = (targetTab) => {
     for (const tab of tabs) {
       const selected = tab === targetTab;
@@ -322,6 +506,7 @@ function bindTabInterface() {
   return selectTab;
 }
 
+/** @param {import('./lib/cell-engine.js').CellSnapshot} cell */
 function renderCellCardUI(cell) {
   const card = document.getElementById(`card-${cell.id}`);
   if (card) {
@@ -470,6 +655,7 @@ function renderCacheInspector() {
   highlightElement(codeEl, lines.join('\n'), 'wire');
 }
 
+/** @param {import('./lib/cell-engine.js').GraphSnapshot} snap */
 function renderMinimap(snap) {
   const studioCellIds = ['cell-brief', 'cell-social', 'cell-faq', 'cell-audit'];
   for (const id of studioCellIds) {
@@ -496,7 +682,12 @@ function renderMinimap(snap) {
   }
 }
 
+/** @param {import('./lib/cell-engine.js').GraphSnapshot} snap */
 function renderTelemetry(snap) {
+  /**
+   * @param {string} id
+   * @param {number | string} val
+   */
   const setTxt = (id, val) => {
     const el = document.getElementById(id);
     if (el) el.textContent = String(val);
@@ -588,6 +779,10 @@ function renderIvmMatrix() {
   const tbody = document.getElementById('ivm-matrix-tbody');
   const snap = collection.snapshot();
 
+  /**
+   * @param {string} id
+   * @param {string} text
+   */
   const setText = (id, text) => {
     const el = document.getElementById(id);
     if (el) el.textContent = text;
@@ -701,7 +896,9 @@ function renderIvmMatrix() {
     });
     tdAct.appendChild(delBtn);
 
-    tr.append(tdKey, tdFeature, tdSpec, tdPrio, tdHash, tdRuns, tdStatus, tdOutput, tdAct);
+    for (const td of [tdKey, tdFeature, tdSpec, tdPrio, tdHash, tdRuns, tdStatus, tdOutput, tdAct]) {
+      tr.appendChild(td);
+    }
     trNodes.push(tr);
   }
 
@@ -776,13 +973,18 @@ function wireCellControls() {
   });
 }
 
+/**
+ * @param {string} label
+ * @param {boolean} passed
+ * @param {string} detail
+ */
 function appendTestResult(label, passed, detail) {
   const list = document.getElementById('simple-test-log');
   if (!list) return;
   const li = document.createElement('li');
   li.setAttribute('data-pass', passed ? 'true' : 'false');
   li.textContent = `${passed ? 'PASS' : 'FAIL'} | ${label}: ${detail}`;
-  list.prepend(li);
+  list.insertBefore(li, list.firstChild);
 }
 
 async function runMutateUpstreamTest() {
@@ -944,6 +1146,162 @@ async function runDisconnectLeakTest() {
   );
 }
 
+async function runCycleProbeTest() {
+  const host = document.getElementById('ephemeral-host');
+  if (!host) return;
+  host.replaceChildren();
+
+  const cellA = /** @type {AiPromptElement} */ (document.createElement('ai-prompt'));
+  cellA.setAttribute('id', 'cycle-probe-a');
+  cellA.setAttribute('watch', '#cycle-probe-b');
+  cellA.setAttribute('mode', 'auto');
+  cellA.setAttribute('prompt', 'A depends on {{cycle-probe-b}}');
+
+  const cellB = /** @type {AiPromptElement} */ (document.createElement('ai-prompt'));
+  cellB.setAttribute('id', 'cycle-probe-b');
+  cellB.setAttribute('watch', '#cycle-probe-a');
+  cellB.setAttribute('mode', 'auto');
+  cellB.setAttribute('prompt', 'B depends on {{cycle-probe-a}}');
+
+  host.appendChild(cellA);
+  host.appendChild(cellB);
+  cellA.connectEngine(engine, document);
+  cellB.connectEngine(engine, document);
+
+  const cycleInfo = engine.detectCycles();
+  const stateA = cellA.getAttribute('data-state');
+  const stateB = cellB.getAttribute('data-state');
+  const passed =
+    cycleInfo.hasCycle &&
+    stateA === 'error' &&
+    stateB === 'error';
+
+  appendTestResult(
+    'Cycle Detection Guard',
+    passed,
+    `hasCycle=${cycleInfo.hasCycle}, cycle=${cycleInfo.cycles.map((c) => c.join(' -> ')).join('; ')}, states=(${stateA}, ${stateB})`
+  );
+
+  cellA.remove();
+  cellB.remove();
+  engine.unregisterCell('cycle-probe-a');
+  engine.unregisterCell('cycle-probe-b');
+  renderAllViews();
+}
+
+function wireFormDataInspector() {
+  const form = /** @type {HTMLFormElement | null} */ (document.getElementById('cell-form-demo'));
+  const preview = document.getElementById('form-data-preview');
+  if (!form || !preview) return;
+
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const data = new FormData(form);
+    const lines = ['new FormData(#cell-form-demo) entries (ElementInternals formAssociated=true):'];
+    for (const [key, value] of data.entries()) {
+      const text = String(value).replace(/\s+/g, ' ').trim();
+      lines.push(`  ${key} = "${text.slice(0, 120)}${text.length > 120 ? '...' : ''}"`);
+    }
+    preview.textContent = lines.join('\n');
+    preview.hidden = false;
+  });
+}
+
+/**
+ * @param {Array<{ rev: number, text: string, delayMs: number }>} revisions
+ * @param {number} dispatchSpacingMs
+ */
+async function runRaceExperiment(revisions, dispatchSpacingMs) {
+  const naiveOut = document.getElementById('race-naive-output');
+  const ctrlOut = document.getElementById('race-ctrl-output');
+  const naiveLogEl = document.getElementById('race-naive-log');
+  const ctrlLogEl = document.getElementById('race-ctrl-log');
+  const naiveBadge = document.getElementById('race-naive-badge');
+  const ctrlBadge = document.getElementById('race-ctrl-badge');
+  const surfaceEl = document.getElementById('topic-surface');
+
+  /** @type {string[]} */
+  const naiveLines = [];
+  /** @type {string[]} */
+  const ctrlLines = [];
+
+  if (naiveBadge) {
+    naiveBadge.textContent = 'running';
+    naiveBadge.setAttribute('data-tone', 'warn');
+  }
+  if (ctrlBadge) {
+    ctrlBadge.textContent = 'running';
+    ctrlBadge.setAttribute('data-tone', 'accent');
+  }
+
+  const tone = /** @type {HTMLSelectElement | null} */ (document.getElementById('tone'))?.value || 'concise technical';
+  const result = await runRaceBaselineComparator({
+    revisions,
+    dispatchSpacingMs,
+    onProgress: (ev) => {
+      if (ev.side === 'naive') {
+        if (ev.kind === 'start' && surfaceEl && ev.text) {
+          surfaceEl.textContent = ev.text;
+        }
+        naiveLines.push(`[rev ${ev.rev}] ${ev.kind}${ev.text ? ` -> ${ev.text.slice(0, 72)}` : ''}`);
+        if (naiveLogEl) highlightElement(naiveLogEl, naiveLines.join('\n'), 'wire');
+        if ((ev.kind === 'write' || ev.kind === 'stale-write') && naiveOut && ev.text) {
+          naiveOut.textContent = ev.text;
+        }
+      } else {
+        ctrlLines.push(`[rev ${ev.rev}] ${ev.kind}${ev.text ? ` -> ${ev.text.slice(0, 72)}` : ''}`);
+        if (ctrlLogEl) highlightElement(ctrlLogEl, ctrlLines.join('\n'), 'wire');
+        if (ev.kind === 'write' && ctrlOut && ev.text) {
+          ctrlOut.textContent = ev.text;
+        }
+      }
+    },
+    executeStep: async ({ side, rev, text, delayMs, signal }) => {
+      const cellId = side === 'naive' ? 'race-naive' : 'race-controlled';
+      const prompt = `Revision: rev-${rev}\nSurface: ${text}\nTone: ${tone}`;
+      const res = await runWithWorkerNdjson(
+        {
+          cellId,
+          prompt,
+          hash: `race-${side}-${rev}`,
+          cell: { mode: 'auto', policy: side === 'naive' ? 'exhaust' : 'switch' },
+          signal,
+          onChunk: () => {},
+        },
+        { delayMs }
+      );
+      return res.text;
+    },
+  });
+
+  /**
+   * @param {string} id
+   * @param {number} value
+   */
+  const setMetric = (id, value) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = String(value);
+  };
+  setMetric('race-naive-reqs', result.naive.requestsStarted);
+  setMetric('race-naive-stale', result.naive.staleWrites);
+  setMetric('race-ctrl-aborts', result.controlled.abortsIssued);
+  setMetric('race-ctrl-stale', result.controlled.staleWrites);
+  setMetric('race-avoided', result.controlled.staleWritesAvoided);
+
+  if (naiveBadge) {
+    naiveBadge.textContent =
+      result.naive.staleWrites > 0
+        ? `STALE OVERWRITE (${result.naive.staleWrites})`
+        : `settled rev-${result.naive.finalRev}`;
+    naiveBadge.setAttribute('data-tone', result.naive.staleWrites > 0 ? 'danger' : 'ok');
+  }
+  if (ctrlBadge) {
+    ctrlBadge.textContent = `CLEAN rev-${result.controlled.finalRev} (${result.controlled.abortsIssued} aborted)`;
+    ctrlBadge.setAttribute('data-tone', result.controlled.staleWrites === 0 ? 'ok' : 'danger');
+  }
+}
+
+/** @param {(tab: HTMLButtonElement) => void} selectTab */
 function wireSimpleTestsAndQuickActions(selectTab) {
   document.getElementById('btn-test-mutate')?.addEventListener('click', () => {
     void runMutateUpstreamTest();
@@ -957,8 +1315,40 @@ function wireSimpleTestsAndQuickActions(selectTab) {
   document.getElementById('btn-test-manual')?.addEventListener('click', () => {
     void runManualGateTest();
   });
+  document.getElementById('btn-test-cycle')?.addEventListener('click', () => {
+    void runCycleProbeTest();
+  });
   document.getElementById('btn-test-disconnect')?.addEventListener('click', () => {
     void runDisconnectLeakTest();
+  });
+
+  document.getElementById('btn-try-ivm-shortcut')?.addEventListener('click', () => {
+    const studioTab = /** @type {HTMLButtonElement | null} */ (document.getElementById('tab-studio'));
+    if (studioTab) selectTab(studioTab);
+  });
+
+  document.getElementById('btn-run-race')?.addEventListener('click', () => {
+    void runRaceExperiment(
+      [
+        { rev: 1, text: 'Rev 1 (slow 110ms/chunk)', delayMs: 110 },
+        { rev: 2, text: 'Rev 2 (medium 55ms/chunk)', delayMs: 55 },
+        { rev: 3, text: 'Rev 3 (fast 6ms/chunk — newest edit)', delayMs: 6 },
+      ],
+      25
+    );
+  });
+
+  document.getElementById('btn-run-abort-storm')?.addEventListener('click', () => {
+    const revisions = Array.from({ length: 20 }, (_, idx) => {
+      const rev = idx + 1;
+      const delayMs = rev === 20 ? 5 : Math.max(18, 95 - rev * 3);
+      return {
+        rev,
+        text: `Storm Edit #${rev}/20`,
+        delayMs,
+      };
+    });
+    void runRaceExperiment(revisions, 15);
   });
 
   document.getElementById('try-cache-hit')?.addEventListener('click', async () => {
@@ -973,6 +1363,20 @@ function wireSimpleTestsAndQuickActions(selectTab) {
     if (simpleTab) selectTab(simpleTab);
     await runPinConflictTest();
     document.getElementById('conflict-cell-outline')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  });
+
+  document.getElementById('try-race-baseline')?.addEventListener('click', async () => {
+    const raceTab = /** @type {HTMLButtonElement | null} */ (document.getElementById('tab-race'));
+    if (raceTab) selectTab(raceTab);
+    await runRaceExperiment(
+      [
+        { rev: 1, text: 'Rev 1 (slow 110ms/chunk)', delayMs: 110 },
+        { rev: 2, text: 'Rev 2 (medium 55ms/chunk)', delayMs: 55 },
+        { rev: 3, text: 'Rev 3 (fast 6ms/chunk — newest edit)', delayMs: 6 },
+      ],
+      25
+    );
+    document.getElementById('race-naive-output')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   });
 
   document.getElementById('try-ivm-row')?.addEventListener('click', async () => {
@@ -1066,6 +1470,8 @@ function wireStudioAndScrubberControls() {
 }
 
 async function init() {
+  hydrateCellCards();
+
   for (const codeEl of document.querySelectorAll('code[data-lang]')) {
     if (codeEl instanceof HTMLElement) {
       highlightElement(codeEl);
@@ -1087,6 +1493,7 @@ async function init() {
   });
 
   wireCellControls();
+  wireFormDataInspector();
   wireSimpleTestsAndQuickActions(selectTab);
   wireStudioAndScrubberControls();
 

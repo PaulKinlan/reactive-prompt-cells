@@ -56,6 +56,32 @@ const BaseHTMLElement =
         querySelector(_selector) {
           return null;
         }
+        /** @returns {ElementInternals | null} */
+        attachInternals() {
+          /** @type {string | FormData | File | null} */
+          let formValue = null;
+          let validityMessage = '';
+          return /** @type {any} */ ({
+            form: null,
+            get formValue() {
+              return formValue;
+            },
+            get validationMessage() {
+              return validityMessage;
+            },
+            /** @param {string | FormData | File | null} value */
+            setFormValue(value) {
+              formValue = value;
+            },
+            /**
+             * @param {ValidityStateFlags} [flags]
+             * @param {string} [message]
+             */
+            setValidity(flags = {}, message = '') {
+              validityMessage = Object.values(flags).some(Boolean) ? message : '';
+            },
+          });
+        }
         /** @param {Event} event */
         dispatchEvent(event) {
           return this.#events.dispatchEvent(event);
@@ -85,7 +111,8 @@ let defaultSharedEngine = null;
 const activeElements = new Set();
 
 export class AiPromptElement extends BaseHTMLElement {
-  static observedAttributes = ['watch', 'policy', 'mode', 'debounce', 'prompt', 'model', 'system', 'frozen'];
+  static formAssociated = true;
+  static observedAttributes = ['watch', 'policy', 'mode', 'debounce', 'prompt', 'model', 'system', 'frozen', 'name'];
 
   /**
    * Bind a shared CellGraphEngine for declarative <ai-prompt> elements.
@@ -111,6 +138,8 @@ export class AiPromptElement extends BaseHTMLElement {
   #engine = null;
   /** @type {AbortController | null} */
   #listenerAbortController = null;
+  /** @type {MutationObserver[]} */
+  #mutationObservers = [];
   /** @type {(() => void) | null} */
   #unsubscribeEngine = null;
   /** @type {number} */
@@ -127,6 +156,59 @@ export class AiPromptElement extends BaseHTMLElement {
   #outputNode = null;
   /** @type {boolean} */
   #connected = false;
+  /** @type {ElementInternals | null} */
+  #internals = null;
+  /** @type {string} */
+  #lastFormValue = '';
+
+  constructor() {
+    super();
+    if (typeof this.attachInternals === 'function') {
+      try {
+        this.#internals = this.attachInternals();
+      } catch {
+        this.#internals = null;
+      }
+    }
+  }
+
+  get internals() {
+    return this.#internals;
+  }
+
+  get form() {
+    return this.#internals ? this.#internals.form : null;
+  }
+
+  get name() {
+    return this.getAttribute('name') || this.cellId;
+  }
+
+  get value() {
+    return this.output;
+  }
+
+  /** @returns {string} */
+  get formValue() {
+    return this.#lastFormValue;
+  }
+
+  /**
+   * Standard form-associated lifecycle hook when ancestor fieldset/form disables the control.
+   * @param {boolean} disabled
+   */
+  formDisabledCallback(disabled) {
+    if (!this.#connected) return;
+    void this.engine.setFrozen(this.cellId, Boolean(disabled));
+  }
+
+  /**
+   * Standard form-associated lifecycle hook when the owning <form> resets.
+   */
+  formResetCallback() {
+    if (!this.#connected) return;
+    void this.engine.unpinCell(this.cellId);
+  }
 
   get cellId() {
     const idAttr = this.getAttribute('id') || this.id;
@@ -280,8 +362,8 @@ export class AiPromptElement extends BaseHTMLElement {
 
   #resolveRoot() {
     if (this.#customRoot) return this.#customRoot;
-    if (typeof this.getRootNode === 'function') {
-      const root = this.getRootNode();
+    if ('getRootNode' in this && typeof this.getRootNode === 'function') {
+      const root = /** @type {any} */ (this.getRootNode());
       if (root && typeof root.querySelectorAll === 'function') return root;
     }
     if (typeof globalThis.document !== 'undefined') return globalThis.document;
@@ -352,6 +434,22 @@ export class AiPromptElement extends BaseHTMLElement {
             target.addEventListener('input', onInputChange, { signal });
             target.addEventListener('change', onInputChange, { signal });
             listenerCount += 2;
+
+            const isEditableSurface =
+              target.getAttribute?.('contenteditable') === 'true' ||
+              Boolean(/** @type {any} */ (target).isContentEditable);
+            if (isEditableSurface && typeof globalThis.MutationObserver === 'function') {
+              const observer = new globalThis.MutationObserver(() => {
+                onInputChange();
+              });
+              observer.observe(target, {
+                characterData: true,
+                childList: true,
+                subtree: true,
+              });
+              this.#mutationObservers.push(observer);
+              listenerCount += 1;
+            }
           }
         }
       }
@@ -405,6 +503,10 @@ export class AiPromptElement extends BaseHTMLElement {
       this.#listenerAbortController.abort('disconnected');
       this.#listenerAbortController = null;
     }
+    for (const observer of this.#mutationObservers) {
+      observer.disconnect();
+    }
+    this.#mutationObservers.length = 0;
     if (this.#unsubscribeEngine) {
       this.#unsubscribeEngine();
       this.#unsubscribeEngine = null;
@@ -436,9 +538,23 @@ export class AiPromptElement extends BaseHTMLElement {
     const busy = cell.state === 'pending' || cell.state === 'streaming';
     const hash = cell.outputHash || cell.pendingHash || '';
     const displayText =
-      cell.state === 'streaming' && cell.streamingText
-        ? cell.streamingText
-        : cell.output || '';
+      cell.state === 'error' && cell.error
+        ? `Error: ${cell.error}`
+        : cell.state === 'streaming' && cell.streamingText
+          ? cell.streamingText
+          : cell.output || '';
+
+    this.#lastFormValue = cell.output || '';
+    if (this.#internals && typeof this.#internals.setFormValue === 'function') {
+      this.#internals.setFormValue(this.#lastFormValue);
+      if (typeof this.#internals.setValidity === 'function') {
+        if (cell.state === 'error' && cell.error) {
+          this.#internals.setValidity({ customError: true }, cell.error);
+        } else {
+          this.#internals.setValidity({});
+        }
+      }
+    }
 
     this.#reflectingAttributes = true;
     try {
@@ -450,6 +566,7 @@ export class AiPromptElement extends BaseHTMLElement {
       this.setAttribute('data-cache', cell.cacheStatus || 'none');
       this.setAttribute('data-tokens', String(cell.estTokens || cell.pendingInputTokens || 0));
       this.setAttribute('data-listeners', String(this.#activeListenerCount));
+      this.setAttribute('data-form-associated', 'true');
     } finally {
       this.#reflectingAttributes = false;
     }
@@ -459,7 +576,7 @@ export class AiPromptElement extends BaseHTMLElement {
         const existing = this.querySelector?.('.ai-prompt-output');
         if (existing) {
           this.#outputNode = /** @type {HTMLElement} */ (existing);
-        } else if (typeof this.appendChild === 'function') {
+        } else if ('appendChild' in this && typeof this.appendChild === 'function') {
           const out = globalThis.document.createElement('output');
           out.className = 'ai-prompt-output';
           this.appendChild(out);
